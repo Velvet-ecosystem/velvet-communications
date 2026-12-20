@@ -1,0 +1,135 @@
+"""Opt-in C4 status enrollment bench. No Runtime, telemetry or control endpoints."""
+import argparse
+import hashlib
+import ipaddress
+import re
+import ssl
+import sys
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from .device_trust import Credential, DeviceTrust, STATUS
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, code, body=b""):
+        self.send_response_only(code)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        server = self.server
+        prefix = "/v1/pair/" + server.role + "/"
+        size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
+        if (not size or self.requestline.split()[1] != self.path
+                or self.headers.get_all("Content-Length") != [str(size)]
+                or self.headers.get_all("Content-Type") != ["text/plain"]
+                or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers):
+            return self._reply(400)
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            return self._reply(400)
+        if size == 64:
+            if not re.fullmatch(b"[0-9a-f]{64}", raw):
+                return self._reply(400)
+            try:
+                key = server.registry.redeem(raw.decode("ascii"))
+            except PermissionError:
+                return self._reply(403)
+            return self._reply(200, (key.device_id + "|" + key.token).encode("ascii"))
+        if not re.fullmatch(b"[0-9a-f]{32}\\|[0-9a-f]{64}", raw):
+            return self._reply(400)
+        key = Credential(*raw.decode("ascii").split("|"))
+        ok = server.registry.permits(key, STATUS)
+        self._reply(200, b"approved" if ok else b"denied")
+
+
+class PairingBench(HTTPServer):
+    """Serial, time-limited LAN bench. Never attach a public listener."""
+    def __init__(self, address, directory, role, cert, key):
+        self.role = role
+        self.registry = DeviceTrust(directory, role)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(str(cert), str(key))
+        self.recent = deque()
+        super().__init__(address, _Handler)
+
+    def get_request(self):
+        sock, peer = super().get_request()
+        sock.settimeout(4)
+        now = time.monotonic()
+        while self.recent and now - self.recent[0] >= 60:
+            self.recent.popleft()
+        if len(self.recent) >= 30:
+            sock.close()
+            raise OSError("bench busy")
+        self.recent.append(now)
+        try:
+            return self.context.wrap_socket(sock, server_side=True), peer
+        except Exception:
+            sock.close()
+            raise
+
+    def handle_error(self, request, client_address):
+        print("Pairing request failed", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", choices=["founder", "home"])
+    parser.add_argument("directory", type=Path)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("invite", "list", "approve", "revoke"):
+        commands.add_parser(action)
+    serve = commands.add_parser("serve")
+    serve.add_argument("address")
+    serve.add_argument("certificate", type=Path)
+    serve.add_argument("private_key", type=Path)
+    serve.add_argument("--port", type=int, default=8744)
+    args = parser.parse_args()
+    if args.action == "serve":
+        ip = ipaddress.IPv4Address(args.address)
+        if not any(ip in ipaddress.ip_network(net) for net in
+                   ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+            parser.error("bind to an explicit private IPv4 address")
+        if args.private_key.stat().st_mode & 0o077:
+            parser.error("private key must be owner-only")
+        with PairingBench((str(ip), args.port), args.directory, args.role,
+                          args.certificate, args.private_key) as server:
+            pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
+            leaf = ssl.PEM_cert_to_DER_cert(pem + "-----END CERTIFICATE-----")
+            print(args.role, "https://%s:%d" % server.server_address,
+                  hashlib.sha256(leaf).hexdigest(), flush=True)
+            server.serve_forever()
+        return
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        parser.error("owner console required")
+    registry = DeviceTrust(args.directory, args.role)
+    if args.action == "invite":
+        print("Private invitation (120 seconds)", registry.invite())
+        return
+    for device, state in registry.devices():
+        print(device, state)
+    if args.action != "list":
+        device = input("Compare both screens. Enter full device ID to " + args.action + ": ")
+        if not re.fullmatch("[0-9a-f]{32}", device):
+            parser.error("invalid ID")
+        if args.action == "approve":
+            registry.approve_status(device)
+        else:
+            registry.revoke(device)
+        print("Updated", args.role)
+
+
+if __name__ == "__main__":
+    main()
