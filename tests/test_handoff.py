@@ -1,0 +1,26 @@
+import base64
+import unittest
+from unittest.mock import Mock
+from velvet_communications.handoff import Handoff
+
+
+class RelayTests(unittest.TestCase):
+    def test_expiration_and_input_limits(self):
+        a, b = "a"*32, "b"*32
+        now = [0]
+        relay = Handoff([a+":"+b], lambda: now[0])
+        reg = Mock()
+        reg.handoff_allowed.return_value = True
+        header = (a+"|"+"c"*64+"|"+b+"|").encode()
+        for invalid in (b"x"*45, b"*"*60, base64.b64encode(bytes(2070))):
+            self.assertEqual(relay.handle(reg, "send", header+invalid)[0], 400)
+        for length in (31, 2069):
+            payload = header + base64.b64encode(bytes(length))
+            self.assertEqual(relay.handle(reg, "send", payload)[0], 200)
+            now[0] += 120
+            self.assertEqual(relay.handle(reg, "take", (b+"|"+"d"*64).encode())[0], 403)
+            self.assertFalse(relay.pending)
+
+    def test_invalid_routes(self):
+        for route in ("*", "a"*32+":"+"a"*32, "malformed"):
+            self.assertRaises(ValueError, Handoff, [route])

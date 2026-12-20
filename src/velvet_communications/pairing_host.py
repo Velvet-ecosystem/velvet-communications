@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from .founder_snapshot import snapshot
+from .handoff import Handoff
 from .device_trust import Credential, DeviceTrust, STATUS
 
 
@@ -41,6 +42,15 @@ class _Handler(BaseHTTPRequestHandler):
         reading = self.path == prefix + "snapshot"
         if (reading and server.readers) or (profile and server.profile_readers):
             size = 97
+        transfer = None
+        if scoped and server.relay.routes:
+            if self.path == prefix + "send":
+                length = self.headers.get("Content-Length", "")
+                if not re.fullmatch("[0-9]{3,4}", length) or not 175 <= int(length) <= 2891:
+                    return self._reply(400)
+                transfer, size = "send", int(length)
+            elif self.path == prefix + "take":
+                transfer, size = "take", 97
         if (not size or self.requestline.split()[1] != self.path
                 or self.headers.get_all("Content-Length") != [str(size)]
                 or self.headers.get_all("Content-Type") != ["text/plain"]
@@ -49,6 +59,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self._reply(400)
+        if transfer:
+            return self._reply(*server.relay.handle(server.registry, transfer, raw))
         if size == 64:
             if not re.fullmatch(b"[0-9a-f]{64}", raw):
                 return self._reply(400)
@@ -82,7 +94,10 @@ class _Handler(BaseHTTPRequestHandler):
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
-                 profile_readers=(), offers=()):
+                 profile_readers=(), offers=(), handoffs=()):
+        self.relay = Handoff(handoffs)
+        if role != "home" and self.relay.routes:
+            raise ValueError("handoff requires a server registry")
         self.profile_readers = frozenset(profile_readers)
         offers = frozenset(offers)
         if (not offers.issubset(OFFERS) or ((offers or self.profile_readers) and role != "home")
@@ -104,6 +119,13 @@ class PairingBench(HTTPServer):
         self.context.load_cert_chain(str(cert), str(key))
         self.recent = deque()
         super().__init__(address, _Handler)
+
+    def service_actions(self):
+        self.relay.expire()
+
+    def server_close(self):
+        self.relay.pending.clear()
+        super().server_close()
 
     def get_request(self):
         sock, peer = super().get_request()
@@ -143,6 +165,8 @@ def main():
                        help="allow this approved server device to inspect the profile")
     serve.add_argument("--offer", choices=OFFERS, action="append", default=[],
                        help="declare a service category, without granting access")
+    serve.add_argument("--handoff", action="append", default=[],
+                       help="allow one direction between approved IDs, sender:recipient")
     args = parser.parse_args()
     if args.action == "serve":
         ip = ipaddress.IPv4Address(args.address)
@@ -153,7 +177,8 @@ def main():
             parser.error("private key must be owner-only")
         with PairingBench((str(ip), args.port), args.directory, args.role,
                           args.certificate, args.private_key, readers=args.reader,
-                          profile_readers=args.profile_reader, offers=args.offer) as server:
+                          profile_readers=args.profile_reader, offers=args.offer,
+                          handoffs=args.handoff) as server:
             if args.role == "home":
                 print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]

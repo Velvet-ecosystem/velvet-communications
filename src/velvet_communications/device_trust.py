@@ -126,6 +126,21 @@ class DeviceTrust:
             self._record(db, "status-read" if allowed else "denied", key.device_id)
             return allowed
 
+    def handoff_allowed(self, key, peer, action):
+        """Authenticate both active records after the relay checks its explicit route."""
+        if action not in ("send", "take") or peer == key.device_id:
+            return False
+        with self._transaction() as db:
+            row = db.execute("SELECT digest FROM devices WHERE id=? AND state='active'",
+                             (key.device_id,)).fetchone()
+            if not row or not secrets.compare_digest(row[0], _digest(key.token)):
+                return False
+            if not db.execute("SELECT 1 FROM devices WHERE id=? AND state='active'",
+                              (peer,)).fetchone():
+                return False
+            self._record(db, "handoff-" + action + "-authorized", key.device_id)
+            return True
+
     def devices(self):
         with self._transaction() as db:
             db.execute("DELETE FROM devices WHERE state='pending' AND ?-issued NOT BETWEEN 0 AND 119",

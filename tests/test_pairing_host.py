@@ -154,3 +154,28 @@ class BenchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key,
                              profile_readers=readers, offers=offers)
+
+    def test_handoff_over_tls(self):
+        import base64
+        import secrets
+        reg = self.start("home")
+        prefix = "server/" + reg.server_id() + "/"
+        a, b, c = [self.post(prefix + "redeem", reg.invite())[1] for _ in range(3)]
+        for key in (a, b, c):
+            reg.approve_status(key[:32])
+        data = base64.b64encode(secrets.token_bytes(128)).decode()
+        body = a + "|" + b[:32] + "|" + data
+        self.assertEqual(self.post(prefix + "send", body)[0], 400)
+        self.start("home", handoffs=[a[:32] + ":" + b[:32]])
+        self.assertEqual(self.post(prefix + "send", body), (200, "queued"))
+        self.assertEqual(self.post(prefix + "send", body)[0], 409)
+        self.assertEqual(self.post(prefix + "take", c)[0], 403)
+        self.assertEqual(self.post(prefix + "take", b[:33] + c[33:])[0], 403)
+        self.assertEqual(self.post(prefix + "take", b), (200, a[:32] + "|" + data))
+        self.assertEqual(self.post(prefix + "take", b)[0], 403)
+        self.assertEqual(self.post(prefix + "send", b + "|" + a[:32] + "|" + data)[0], 403)
+        self.assertEqual(self.post(prefix + "send", body)[0], 200)
+        reg.revoke(a[:32])
+        self.assertEqual(self.post(prefix + "take", b)[0], 403)
+        self.assertNotIn(data, repr(reg.receipts()))
+        self.assertNotIn(data.encode(), (self.folder / "home.sqlite3").read_bytes())
