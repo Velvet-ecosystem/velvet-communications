@@ -24,8 +24,8 @@ class BenchTests(unittest.TestCase):
         self.cert = cert
         self.key = key
 
-    def start(self, role):
-        self.server = PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key)
+    def start(self, role, directory=None, **options):
+        self.server = PairingBench(("127.0.0.1", 0), directory or self.folder, role, self.cert, self.key, **options)
         worker = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         worker.start()
         self.addCleanup(self.server.server_close)
@@ -113,3 +113,44 @@ class BenchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key,
                              readers=[reader])
+
+    def test_independent_servers_and_restart(self):
+        first = self.start("home", self.folder / "one")
+        first_id = first.server_id()
+        route = "server/" + first_id + "/"
+        invite = first.invite()
+        wrong = "server/" + "x" * 32 + "/redeem"
+        self.assertEqual(self.post(wrong, invite), (400, ""))
+        code, key = self.post(route + "redeem", invite)
+        self.assertEqual(code, 200)
+        first.approve_status(key[:32])
+        self.assertEqual(self.post(route + "profile", key), (400, ""))
+        self.start("home", self.folder / "one", profile_readers=[key[:32]],
+                   offers=["jobs", "storage", "jobs"])
+        self.assertEqual(self.server.server_id, first_id)
+        self.assertEqual(self.post(route + "profile", key),
+                         (200, "server-v1|" + first_id + "|storage,jobs"))
+        _, other = self.post(route + "redeem", first.invite())
+        first.approve_status(other[:32])
+        self.assertEqual(self.post(route + "profile", other), (403, ""))
+        self.assertEqual(self.post(route + "jobs", key), (400, ""))
+        self.assertEqual(self.post("home/profile", key), (400, ""))
+        first_server = self.server
+        second = self.start("home", self.folder / "two")
+        self.assertNotEqual(second.server_id(), first_id)
+        self.assertEqual(self.post(route + "status", key), (400, ""))
+        route2 = "server/" + second.server_id() + "/"
+        self.assertEqual(self.post(route2 + "status", key), (200, "denied"))
+        _, key2 = self.post(route2 + "redeem", second.invite())
+        second.approve_status(key2[:32])
+        first.revoke(key[:32])
+        self.assertEqual(self.post(route2 + "status", key2), (200, "approved"))
+        self.server = first_server
+        self.assertEqual(self.post(route + "profile", key), (403, ""))
+
+    def test_profile_limits(self):
+        for role, readers, offers in [("founder", ["a" * 32], []),
+                                      ("home", ["*"], []), ("home", [], ["unlock"])]:
+            with self.assertRaises(ValueError):
+                PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key,
+                             profile_readers=readers, offers=offers)

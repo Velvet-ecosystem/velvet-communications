@@ -64,3 +64,5 @@ Tests require OpenSSL with -addext and use ephemeral loopback credentials only.
 
 By default this is still an enrollment bench. No phone can read host metrics
 unless the operator opts in separately. See [Founder readings](C5_FOUNDER.md).
+
+For multiple compatible non-vehicle servers see [C6](C6_SERVERS.md).
