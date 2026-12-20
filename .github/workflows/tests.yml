@@ -11,8 +11,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Keep Founder Python 3.8 available. Ubuntu 26.04 lacks that build.
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.8", "3.11"]
     steps:
