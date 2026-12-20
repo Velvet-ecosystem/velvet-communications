@@ -1,0 +1,122 @@
+[
+  {
+    "client": "demo-android",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-android:demo-founder:1000\",\"simulation\":true,\"state\":\"ready\"}",
+    "display": "demo-ready"
+  },
+  {
+    "client": "demo-android",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-android:demo-founder:1000\",\"simulation\":true,\"state\":\"restricted\"}",
+    "display": "demo-restricted"
+  },
+  {
+    "client": "demo-android",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": null,
+    "now_ms": 6000,
+    "query": "{\"simulation\":true}",
+    "reply": null,
+    "display": "demo-offline"
+  },
+  {
+    "client": "demo-android",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-android:demo-home:1000\",\"simulation\":true,\"state\":\"ready\"}",
+    "display": "demo-ready"
+  },
+  {
+    "client": "demo-android",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-android:demo-home:1000\",\"simulation\":true,\"state\":\"restricted\"}",
+    "display": "demo-restricted"
+  },
+  {
+    "client": "demo-android",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": null,
+    "now_ms": 6000,
+    "query": "{\"simulation\":true}",
+    "reply": null,
+    "display": "demo-offline"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-ios:demo-founder:1000\",\"simulation\":true,\"state\":\"ready\"}",
+    "display": "demo-ready"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-ios:demo-founder:1000\",\"simulation\":true,\"state\":\"restricted\"}",
+    "display": "demo-restricted"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-founder",
+    "poll_ms": 1000,
+    "reply_ms": null,
+    "now_ms": 6000,
+    "query": "{\"simulation\":true}",
+    "reply": null,
+    "display": "demo-offline"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-ios:demo-home:1000\",\"simulation\":true,\"state\":\"ready\"}",
+    "display": "demo-ready"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": 1100,
+    "now_ms": 1100,
+    "query": "{\"simulation\":true}",
+    "reply": "{\"request_id\":\"demo-ios:demo-home:1000\",\"simulation\":true,\"state\":\"restricted\"}",
+    "display": "demo-restricted"
+  },
+  {
+    "client": "demo-ios",
+    "device": "demo-home",
+    "poll_ms": 1000,
+    "reply_ms": null,
+    "now_ms": 6000,
+    "query": "{\"simulation\":true}",
+    "reply": null,
+    "display": "demo-offline"
+  }
+]
