@@ -57,6 +57,17 @@ class DeviceTrust:
     def _record(self, db, event, device=None):
         db.execute("INSERT INTO receipts VALUES (?,?,?)", (int(self._clock()), event, device))
 
+    def server_id(self):
+        """Persistent public selector for this registry, independent of IP or hardware."""
+        with self._transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS server_identity "
+                       "(slot INTEGER PRIMARY KEY CHECK(slot=1), value TEXT NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO server_identity VALUES (1,?)", (secrets.token_hex(16),))
+            value = db.execute("SELECT value FROM server_identity WHERE slot=1").fetchone()[0]
+            if not re.fullmatch("[0-9a-f]{32}", value):
+                raise ValueError("invalid server identity")
+            return value
+
     def invite(self):
         """Local owner only. Replace any outstanding invitation."""
         token = secrets.token_hex(32)

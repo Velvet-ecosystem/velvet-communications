@@ -14,6 +14,9 @@ from .founder_snapshot import snapshot
 from .device_trust import Credential, DeviceTrust, STATUS
 
 
+OFFERS = ("storage", "inference", "automation", "media", "jobs", "backup")
+
+
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -30,9 +33,13 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         server = self.server
         prefix = "/v1/pair/" + server.role + "/"
+        scoped = server.role == "home" and self.path.startswith(server.server_prefix)
+        if scoped:
+            prefix = server.server_prefix
+        profile = scoped and self.path == prefix + "profile"
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
         reading = self.path == prefix + "snapshot"
-        if reading and server.readers:
+        if (reading and server.readers) or (profile and server.profile_readers):
             size = 97
         if (not size or self.requestline.split()[1] != self.path
                 or self.headers.get_all("Content-Length") != [str(size)]
@@ -54,6 +61,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(400)
         key = Credential(*raw.decode("ascii").split("|"))
         ok = server.registry.permits(key, STATUS)
+        if profile:
+            if not ok or key.device_id not in server.profile_readers:
+                return self._reply(403)
+            return self._reply(200, server.profile)
         if reading:
             if not ok or key.device_id not in server.readers:
                 return self._reply(403)
@@ -70,13 +81,24 @@ class _Handler(BaseHTTPRequestHandler):
 
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
-    def __init__(self, address, directory, role, cert, key, *, readers=()):
+    def __init__(self, address, directory, role, cert, key, *, readers=(),
+                 profile_readers=(), offers=()):
+        self.profile_readers = frozenset(profile_readers)
+        offers = frozenset(offers)
+        if (not offers.issubset(OFFERS) or ((offers or self.profile_readers) and role != "home")
+                or any(not re.fullmatch("[0-9a-f]{32}", item) for item in self.profile_readers)):
+            raise ValueError("invalid server profile configuration")
         self.readers = frozenset(readers)
         if self.readers and (role != "founder" or any(
                 not re.fullmatch("[0-9a-f]{32}", item) for item in self.readers)):
             raise ValueError("expected explicit Founder reader IDs")
         self.role = role
         self.registry = DeviceTrust(directory, role)
+        if role == "home":
+            self.server_id = self.registry.server_id()
+            self.server_prefix = "/v1/pair/server/" + self.server_id + "/"
+            advertised = ",".join(item for item in OFFERS if item in offers) or "-"
+            self.profile = ("server-v1|" + self.server_id + "|" + advertised).encode("ascii")
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.context.load_cert_chain(str(cert), str(key))
@@ -117,6 +139,10 @@ def main():
     serve.add_argument("--port", type=int, default=8744)
     serve.add_argument("--reader", action="append", default=[],
                        help="opt in one approved Founder device ID to read host summaries")
+    serve.add_argument("--profile-reader", action="append", default=[],
+                       help="allow this approved server device to inspect the profile")
+    serve.add_argument("--offer", choices=OFFERS, action="append", default=[],
+                       help="declare a service category, without granting access")
     args = parser.parse_args()
     if args.action == "serve":
         ip = ipaddress.IPv4Address(args.address)
@@ -126,7 +152,10 @@ def main():
         if args.private_key.stat().st_mode & 0o077:
             parser.error("private key must be owner-only")
         with PairingBench((str(ip), args.port), args.directory, args.role,
-                          args.certificate, args.private_key, readers=args.reader) as server:
+                          args.certificate, args.private_key, readers=args.reader,
+                          profile_readers=args.profile_reader, offers=args.offer) as server:
+            if args.role == "home":
+                print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
             leaf = ssl.PEM_cert_to_DER_cert(pem + "-----END CERTIFICATE-----")
             print(args.role, "https://%s:%d" % server.server_address,
@@ -136,6 +165,8 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("owner console required")
     registry = DeviceTrust(args.directory, args.role)
+    if args.role == "home":
+        print("Server ID", registry.server_id())
     if args.action == "invite":
         print("Private invitation (120 seconds)", registry.invite())
         return
