@@ -1,4 +1,4 @@
-"""Opt-in C4 status enrollment bench. No Runtime, telemetry or control endpoints."""
+"""Opt-in C4 enrollment with optional C5 read-only Founder snapshots."""
 import argparse
 import hashlib
 import ipaddress
@@ -10,6 +10,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from .founder_snapshot import snapshot
 from .device_trust import Credential, DeviceTrust, STATUS
 
 
@@ -30,6 +31,9 @@ class _Handler(BaseHTTPRequestHandler):
         server = self.server
         prefix = "/v1/pair/" + server.role + "/"
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
+        reading = self.path == prefix + "snapshot"
+        if reading and server.readers:
+            size = 97
         if (not size or self.requestline.split()[1] != self.path
                 or self.headers.get_all("Content-Length") != [str(size)]
                 or self.headers.get_all("Content-Type") != ["text/plain"]
@@ -50,12 +54,27 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(400)
         key = Credential(*raw.decode("ascii").split("|"))
         ok = server.registry.permits(key, STATUS)
+        if reading:
+            if not ok or key.device_id not in server.readers:
+                return self._reply(403)
+            try:
+                payload = snapshot()
+            except Exception:
+                # Never send Runtime diagnostics, identifiers or denial details.
+                return self._reply(503)
+            if not server.registry.permits(key, STATUS):
+                return self._reply(403)
+            return self._reply(200, payload)
         self._reply(200, b"approved" if ok else b"denied")
 
 
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
-    def __init__(self, address, directory, role, cert, key):
+    def __init__(self, address, directory, role, cert, key, *, readers=()):
+        self.readers = frozenset(readers)
+        if self.readers and (role != "founder" or any(
+                not re.fullmatch("[0-9a-f]{32}", item) for item in self.readers)):
+            raise ValueError("expected explicit Founder reader IDs")
         self.role = role
         self.registry = DeviceTrust(directory, role)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -96,6 +115,8 @@ def main():
     serve.add_argument("certificate", type=Path)
     serve.add_argument("private_key", type=Path)
     serve.add_argument("--port", type=int, default=8744)
+    serve.add_argument("--reader", action="append", default=[],
+                       help="opt in one approved Founder device ID to read host summaries")
     args = parser.parse_args()
     if args.action == "serve":
         ip = ipaddress.IPv4Address(args.address)
@@ -105,7 +126,7 @@ def main():
         if args.private_key.stat().st_mode & 0o077:
             parser.error("private key must be owner-only")
         with PairingBench((str(ip), args.port), args.directory, args.role,
-                          args.certificate, args.private_key) as server:
+                          args.certificate, args.private_key, readers=args.reader) as server:
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
             leaf = ssl.PEM_cert_to_DER_cert(pem + "-----END CERTIFICATE-----")
             print(args.role, "https://%s:%d" % server.server_address,
