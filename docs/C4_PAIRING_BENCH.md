@@ -6,9 +6,9 @@ Keep untrusted users off that account. Never forward the port or expose this
 bench to the internet. The single-thread listener limits connections to 30 per
 minute globally. A slow or noisy client can block other clients.
 
-The sole remote result after enrollment is whether the registry currently
+By default the sole remote result after enrollment is whether the registry currently
 allows status.read. No telemetry, Runtime authorization, memory or physical control
-is exposed. This does not replace the temporary iOS uptime bench.
+is exposed in this default mode. This does not replace the temporary iOS uptime bench.
 
 ## Provision locally
 
@@ -59,3 +59,8 @@ extra whitespace. No redirects, cookies or remote administrative operations.
     PYTHONPATH=src python3 -m unittest discover -s tests -p test_pairing_host.py
 
 Tests require OpenSSL with -addext and use ephemeral loopback credentials only.
+
+## Optional C5 Founder reading
+
+By default this is still an enrollment bench. No phone can read host metrics
+unless the operator opts in separately. See [Founder readings](C5_FOUNDER.md).

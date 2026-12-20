@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from velvet_communications.pairing_host import PairingBench
@@ -80,3 +81,35 @@ class BenchTests(unittest.TestCase):
         with self.assertRaises(ssl.SSLCertVerificationError):
             self.post("founder/redeem", registry.invite())
         self.assertFalse(registry.devices())
+
+    def test_snapshot_requires_both_gates_and_fresh_approval(self):
+        reg = self.start("founder")
+        _, pair = self.post("founder/redeem", reg.invite())
+        device = pair.split("|")[0]
+        route = "founder/snapshot"
+        with patch("velvet_communications.pairing_host.snapshot") as read:
+            self.assertEqual(self.post(route, pair), (400, ""))
+            self.server.readers = frozenset([device])
+            self.assertEqual(self.post(route, pair), (403, ""))
+            reg.approve_status(device)
+            _, other = self.post("founder/redeem", reg.invite())
+            reg.approve_status(other.split("|")[0])
+            self.assertEqual(self.post(route, other), (403, ""))
+            read.assert_not_called()
+            read.return_value = b"founder-v1|12345|66|45"
+            self.assertEqual(self.post(route, pair), (200, "founder-v1|12345|66|45"))
+            read.side_effect = RuntimeError("private information")
+            self.assertEqual(self.post(route, pair), (503, ""))
+            def revoke_during_read():
+                reg.revoke(device)
+                return b"founder-v1|1|2|3"
+            read.side_effect = revoke_during_read
+            self.assertEqual(self.post(route, pair), (403, ""))
+            self.assertEqual(self.post(route, pair), (403, ""))
+            self.assertEqual(read.call_count, 3)
+
+    def test_no_home_or_wildcard_reader(self):
+        for role, reader in [("home", "a" * 32), ("founder", "*")]:
+            with self.assertRaises(ValueError):
+                PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key,
+                             readers=[reader])
