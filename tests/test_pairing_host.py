@@ -179,3 +179,82 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(self.post(prefix + "take", b)[0], 403)
         self.assertNotIn(data, repr(reg.receipts()))
         self.assertNotIn(data.encode(), (self.folder / "home.sqlite3").read_bytes())
+
+    def test_scoped_actions(self):
+        reg = self.start("home", offers=["jobs"])
+        path = "server/" + reg.server_id() + "/"
+        a, b = [self.post(path + "redeem", reg.invite())[1] for _ in range(2)]
+        reg.approve_status(a[:32])
+        self.assertEqual(self.post(path + "review-check", a)[0], 400)
+        self.start("home", actions=[a[:32] + ":check", b[:32] + ":check"])
+        self.assertEqual(self.post(path + "review-check", b)[0], 403)
+        reg.approve_status(b[:32])
+        self.assertEqual(self.post(path + "review-retract", a)[0], 403)
+        self.assertEqual(self.post("home/review-check", a)[0], 400)
+        self.assertEqual(self.post(path + "run-shell", a)[0], 400)
+        self.assertEqual(self.post(path + "review-check", a + "x")[0], 400)
+        self.assertEqual(self.post(path + "run-check", a)[0], 400)
+        review = self.post(path + "review-check", a)[1]
+        self.assertRegex(review, r"^check[|][0-9a-f]{32}[|]-$")
+        suffix = "|" + review.split("|")[1]
+        self.assertEqual(self.post(path + "run-check", b + suffix)[0], 409)
+        self.assertEqual(self.post(path + "run-check", a + suffix), (200, "check-ok"))
+        self.assertEqual(self.post(path + "run-check", a + suffix)[0], 409)
+        self.assertNotIn(suffix[1:], repr(reg.receipts()))
+        self.assertIn("action-check-ok", repr(reg.receipts()))
+        self.server.actions.clock = lambda: 100
+        ticket = self.post(path + "review-check", a)[1].split("|")[1]
+        self.server.actions.clock = lambda: 130
+        self.assertEqual(self.post(path + "run-check", a + "|" + ticket)[0], 409)
+        ticket = self.post(path + "review-check", a)[1].split("|")[1]
+        reg.revoke(a[:32])
+        self.assertEqual(self.post(path + "run-check", a + "|" + ticket)[0], 403)
+
+    def test_retract_exact_item_only(self):
+        import base64
+        reg = self.start("home")
+        path = "server/" + reg.server_id() + "/"
+        a, b = [self.post(path + "redeem", reg.invite())[1] for _ in range(2)]
+        for key in (a, b):
+            reg.approve_status(key[:32])
+        self.start("home", actions=[a[:32]+":retract", b[:32]+":retract", a[:32]+":check"],
+                   handoffs=[a[:32]+":"+b[:32]])
+        body = a+"|"+b[:32]+"|"+base64.b64encode(bytes(55)).decode()
+        self.assertEqual(self.post(path+"send", body)[0], 200)
+        self.assertEqual(self.post(path+"review-retract", b)[0], 409)
+        review = self.post(path+"review-retract", a)[1]
+        self.assertEqual(review.split("|")[2], b[:32])
+        run = a+"|"+review.split("|")[1]
+        self.assertEqual(self.post(path+"run-check", run)[0], 409)
+        self.assertEqual(self.post(path+"take", b)[0], 200)
+        self.assertEqual(self.post(path+"send", body)[0], 200)
+        self.assertEqual(self.post(path+"run-retract", run)[0], 409)
+        ticket = self.post(path+"review-retract", a)[1].split("|")[1]
+        self.assertEqual(self.post(path+"run-retract", a+"|"+ticket), (200, "retracted"))
+        self.assertEqual(self.post(path+"take", b)[0], 403)
+        self.assertIn("action-retract-removed", repr(reg.receipts()))
+
+    def test_reject_wildcard_and_founder_actions(self):
+        for role, grant in [("founder", "a"*32+":check"), ("home", "*:check"),
+                            ("home", "a"*32+":*"), ("home", "a"*32+":run")]:
+            with self.assertRaises(ValueError):
+                PairingBench(("127.0.0.1", 0), self.folder, role, self.cert, self.key,
+                             actions=[grant])
+
+    def test_review_is_replaced_and_not_portable(self):
+        reg = self.start("home")
+        path = "server/" + reg.server_id() + "/"
+        _, key = self.post(path + "redeem", reg.invite())
+        reg.approve_status(key[:32])
+        config = [key[:32]+":check"]
+        self.start("home", actions=config)
+        def review():
+            return key + "|" + self.post(path+"review-check", key)[1].split("|")[1]
+        old = review()
+        current = review()
+        self.assertEqual(self.post(path+"run-check", old)[0], 409)
+        self.assertEqual(self.post(path+"run-check", current+"x")[0], 400)
+        self.assertEqual(self.post(path+"run-check", current)[0], 200)
+        pending = review()
+        self.start("home", actions=config)
+        self.assertEqual(self.post(path+"run-check", pending)[0], 409)

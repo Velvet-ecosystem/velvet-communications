@@ -1,6 +1,7 @@
 """Single-use, direction-specific encrypted exchange relay for the serial bench."""
 import base64
 import re
+import secrets
 import time
 
 from .device_trust import Credential
@@ -21,7 +22,7 @@ class Handoff:
 
     def expire(self):
         now = self.clock()
-        for recipient, (_, deadline, _) in list(self.pending.items()):
+        for recipient, (_, deadline, _, _) in list(self.pending.items()):
             if now >= deadline:
                 del self.pending[recipient]
 
@@ -46,7 +47,7 @@ class Handoff:
                 return 403, b""
             if recipient in self.pending:
                 return 409, b""
-            self.pending[recipient] = (sender, self.clock() + 120, data)
+            self.pending[recipient] = (sender, self.clock() + 120, data, secrets.token_hex(16))
             return 200, b"queued"
         if action != "take" or len(raw) != 97:
             return 400, b""
@@ -54,7 +55,7 @@ class Handoff:
         item = self.pending.get(recipient)
         if not item:
             return 403, b""
-        sender, deadline, data = item
+        sender, deadline, data, _ = item
         if (sender, recipient) not in self.routes or not registry.handoff_allowed(key, sender, action):
             return 403, b""
         del self.pending[recipient]

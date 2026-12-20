@@ -141,6 +141,22 @@ class DeviceTrust:
             self._record(db, "handoff-" + action + "-authorized", key.device_id)
             return True
 
+    @contextmanager
+    def action_session(self, key, action):
+        """Serialize the active-device check and fixed action against local revocation."""
+        if action not in ("check", "retract"):
+            raise PermissionError("unsupported operation")
+        with self._transaction() as db:
+            row = db.execute("SELECT digest FROM devices WHERE id=? AND state='active'",
+                             (key.device_id,)).fetchone()
+            if not row or not secrets.compare_digest(row[0], _digest(key.token)):
+                raise PermissionError("device unavailable")
+
+            def record(outcome):
+                self._record(db, "action-" + action + "-" + outcome, key.device_id)
+
+            yield db, record
+
     def devices(self):
         with self._transaction() as db:
             db.execute("DELETE FROM devices WHERE state='pending' AND ?-issued NOT BETWEEN 0 AND 119",
