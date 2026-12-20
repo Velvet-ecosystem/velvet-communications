@@ -1,4 +1,4 @@
-"""Opt-in C4 enrollment with optional C5 read-only Founder snapshots."""
+"""Opt-in C4 enrollment with optional scoped bench operations."""
 import argparse
 import hashlib
 import ipaddress
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .founder_snapshot import snapshot
 from .handoff import Handoff
+from .server_actions import ServerActions
 from .device_trust import Credential, DeviceTrust, STATUS
 
 
@@ -42,6 +43,12 @@ class _Handler(BaseHTTPRequestHandler):
         reading = self.path == prefix + "snapshot"
         if (reading and server.readers) or (profile and server.profile_readers):
             size = 97
+        operation = None
+        if scoped and server.actions.grants:
+            name = self.path[len(prefix):]
+            if name in ("review-check", "review-retract", "run-check", "run-retract"):
+                operation = name
+                size = 97 if name.startswith("review-") else 130
         transfer = None
         if scoped and server.relay.routes:
             if self.path == prefix + "send":
@@ -59,6 +66,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self._reply(400)
+        if operation:
+            return self._reply(*server.actions.handle(server.registry, server.relay, operation, raw))
         if transfer:
             return self._reply(*server.relay.handle(server.registry, transfer, raw))
         if size == 64:
@@ -94,7 +103,8 @@ class _Handler(BaseHTTPRequestHandler):
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
-                 profile_readers=(), offers=(), handoffs=()):
+                 profile_readers=(), offers=(), handoffs=(), actions=()):
+        self.actions = ServerActions(role, actions)
         self.relay = Handoff(handoffs)
         if role != "home" and self.relay.routes:
             raise ValueError("handoff requires a server registry")
@@ -121,9 +131,11 @@ class PairingBench(HTTPServer):
         super().__init__(address, _Handler)
 
     def service_actions(self):
+        self.actions.expire()
         self.relay.expire()
 
     def server_close(self):
+        self.actions.pending.clear()
         self.relay.pending.clear()
         super().server_close()
 
@@ -152,7 +164,7 @@ def main():
     parser.add_argument("role", choices=["founder", "home"])
     parser.add_argument("directory", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("invite", "list", "approve", "revoke"):
+    for action in ("invite", "list", "approve", "revoke", "actions"):
         commands.add_parser(action)
     serve = commands.add_parser("serve")
     serve.add_argument("address")
@@ -167,6 +179,8 @@ def main():
                        help="declare a service category, without granting access")
     serve.add_argument("--handoff", action="append", default=[],
                        help="allow one direction between approved IDs, sender:recipient")
+    serve.add_argument("--allow-action", action="append", default=[],
+                       help="explicit device ID followed by :check or :retract")
     args = parser.parse_args()
     if args.action == "serve":
         ip = ipaddress.IPv4Address(args.address)
@@ -178,7 +192,7 @@ def main():
         with PairingBench((str(ip), args.port), args.directory, args.role,
                           args.certificate, args.private_key, readers=args.reader,
                           profile_readers=args.profile_reader, offers=args.offer,
-                          handoffs=args.handoff) as server:
+                          handoffs=args.handoff, actions=args.allow_action) as server:
             if args.role == "home":
                 print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
@@ -192,6 +206,11 @@ def main():
     registry = DeviceTrust(args.directory, args.role)
     if args.role == "home":
         print("Server ID", registry.server_id())
+    if args.action == "actions":
+        for at, event, device in registry.receipts():
+            if event.startswith("action-"):
+                print(at, event, device)
+        return
     if args.action == "invite":
         print("Private invitation (120 seconds)", registry.invite())
         return
