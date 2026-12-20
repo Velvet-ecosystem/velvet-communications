@@ -1,0 +1,126 @@
+"""Host-local, offline enrollment for status readers. No transport or actuators."""
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+STATUS = "status.read"
+
+
+def _digest(token):
+    if type(token) is not str or not re.fullmatch("[0-9a-f]{64}", token):
+        raise ValueError("invalid credential")
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+@dataclass(frozen=True)
+class Credential:
+    device_id: str
+    token: str = field(repr=False)
+
+
+class DeviceTrust:
+    """One trusted local directory per host. Expose only redeem and permits to clients."""
+
+    def __init__(self, directory, host, *, clock=time.time):
+        if host not in ("founder", "home"):
+            raise ValueError("unknown host")
+        root = Path(directory)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+            raise PermissionError("private owner directory required")
+        self._path = root.resolve() / (host + ".sqlite3")
+        if self._path.is_symlink():
+            raise PermissionError("database link refused")
+        self._clock = clock
+        with self._transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS invites (digest BLOB PRIMARY KEY, issued INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS devices "
+                       "(id TEXT PRIMARY KEY, digest BLOB UNIQUE, state TEXT, issued INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (at INTEGER, event TEXT, device TEXT)")
+
+    @contextmanager
+    def _transaction(self):
+        db = sqlite3.connect(str(self._path))
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+        finally:
+            db.close()
+
+    def _record(self, db, event, device=None):
+        db.execute("INSERT INTO receipts VALUES (?,?,?)", (int(self._clock()), event, device))
+
+    def invite(self):
+        """Local owner only. Replace any outstanding invitation."""
+        token = secrets.token_hex(32)
+        with self._transaction() as db:
+            db.execute("DELETE FROM invites")
+            db.execute("INSERT INTO invites VALUES (?,?)", (_digest(token), int(self._clock())))
+            self._record(db, "invited")
+        return token
+
+    def redeem(self, invitation):
+        """Return a pending credential once, over the protected enrollment channel."""
+        digest = _digest(invitation)
+        with self._transaction() as db:
+            now = int(self._clock())
+            used = db.execute("DELETE FROM invites WHERE digest=? AND ?-issued BETWEEN 0 AND 119",
+                              (digest, now))
+            if used.rowcount != 1:
+                raise PermissionError("invitation unavailable")
+            key = Credential(secrets.token_hex(16), secrets.token_hex(32))
+            db.execute("INSERT INTO devices VALUES (?,?,'pending',?)",
+                       (key.device_id, _digest(key.token), now))
+            self._record(db, "pending", key.device_id)
+            return key
+
+    def approve_status(self, device_id):
+        """Local owner only, after comparing the full pending ID on both screens."""
+        with self._transaction() as db:
+            result = db.execute("UPDATE devices SET state='active' WHERE id=? AND state='pending' "
+                                "AND ?-issued BETWEEN 0 AND 119", (device_id, int(self._clock())))
+            if result.rowcount != 1:
+                raise PermissionError("no current pending device")
+            self._record(db, "approved-status", device_id)
+
+    def revoke(self, device_id):
+        """Local owner only. Remove the verifier, retaining the revocation receipt."""
+        with self._transaction() as db:
+            result = db.execute("DELETE FROM devices WHERE id=?", (device_id,))
+            if result.rowcount != 1:
+                raise PermissionError("unknown device")
+            self._record(db, "revoked", device_id)
+
+    def permits(self, key, capability):
+        if type(key) is not Credential or type(key.device_id) is not str or not re.fullmatch(
+                "[0-9a-f]{32}", key.device_id):
+            return False
+        try:
+            digest = _digest(key.token)
+        except ValueError:
+            return False
+        with self._transaction() as db:
+            row = db.execute("SELECT digest FROM devices WHERE id=? AND state='active'",
+                             (key.device_id,)).fetchone()
+            if not row or not secrets.compare_digest(row[0], digest):
+                return False
+            allowed = capability == STATUS
+            self._record(db, "status-read" if allowed else "denied", key.device_id)
+            return allowed
+
+    def devices(self):
+        with self._transaction() as db:
+            db.execute("DELETE FROM devices WHERE state='pending' AND ?-issued NOT BETWEEN 0 AND 119",
+                       (int(self._clock()),))
+            return db.execute("SELECT id,state FROM devices ORDER BY rowid").fetchall()
+
+    def receipts(self):
+        with self._transaction() as db:
+            return db.execute("SELECT at,event,device FROM receipts ORDER BY rowid").fetchall()
