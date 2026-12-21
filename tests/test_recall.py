@@ -62,3 +62,36 @@ class RecallTests(unittest.TestCase):
         for value in (" ", "<|system|>", "a\nb", "🌙"*121):
             self.assertRaises(ValueError, self.ask, question=value)
         self.model.assert_not_called()
+
+    def match(self, question, categories=("project", "fact"), **options):
+        return self.sync.ask_matching(question, categories=categories,
+                                      owner_active=options.get("owner", lambda: True),
+                                      confirm=options.get("confirm", lambda *args: True),
+                                      local_answer=self.model)
+
+    def test_unique_match(self):
+        self.assertEqual(self.match("Which bench instruction?"), "Local reply")
+        self.assertEqual(json.loads(self.model.call_args.args[1])["category"], "project")
+        self.assertEqual(self.match("What fact did I save?"), "Local reply")
+        self.assertNotIn(self.card.value, self.model.call_args.args[1])
+
+    def test_no_guessing(self):
+        for query in ("Bench bench?", "What about that?", "Project or fact?", "What do I prefer?"):
+            self.assertIsNone(self.match(query))
+        self.assertIsNone(self.match("Project private detail?", ["fact"]))
+        self.assertIsNone(self.match("Project?", []))
+        self.assertRaises(ValueError, self.match, "What?", ["guest"])
+        self.model.assert_not_called()
+
+    def test_equal_scores(self):
+        self.assertIsNone(self.match("Private detail and bench instruction"))
+        self.model.assert_not_called()
+
+    def test_owner_and_consent(self):
+        self.assertRaises(PermissionError, self.match, "Project?", owner=lambda: False)
+        self.assertIsNone(self.match("Project?", confirm=lambda *args: False))
+        def revoke(*args):
+            self.sync.lock()
+            return True
+        self.assertRaises(PermissionError, self.match, "Project?", confirm=revoke)
+        self.model.assert_not_called()
