@@ -162,3 +162,5 @@ See [`docs/PUBLIC_RELEASE_READINESS.md`](docs/PUBLIC_RELEASE_READINESS.md) for t
 ## License
 
 GPLv3. Part of the Velvet ecosystem.
+
+[C10 discovery and service registry](docs/C10_DISCOVERY.md) covers optional local announcements and refreshing approved services.

@@ -352,3 +352,17 @@ class BenchTests(unittest.TestCase):
         send(a, b.device_id, sample)
         self.assertEqual(a.retract_latest(lambda r: r.recipient == b.device_id), "retracted")
         self.assertRaises(Refused, take, b)
+
+    def test_discovery_registry_requires_approved_profile(self):
+        from velvet_communications.discovery import Registry
+        host = self.start("home", offers=["storage", "inference"])
+        app = self.endpoint().enroll(host.invite())
+        registry = Registry()
+        self.assertEqual(registry.refresh(app, include_profile=True).state, "denied")
+        host.approve_status(app.device_id)
+        self.assertEqual(registry.refresh(app, include_profile=True).state, "refused")
+        self.server.profile_readers = frozenset([app.device_id])
+        self.assertEqual(registry.refresh(app, include_profile=True).offers, ("storage", "inference"))
+        host.revoke(app.device_id)
+        self.assertEqual(registry.refresh(app, include_profile=True).state, "denied")
+        self.assertFalse(registry.records()[app.endpoint, app.device_id].offers)

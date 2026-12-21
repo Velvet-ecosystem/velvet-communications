@@ -181,6 +181,8 @@ def main():
                        help="allow one direction between approved IDs, sender:recipient")
     serve.add_argument("--allow-action", action="append", default=[],
                        help="explicit device ID followed by :check or :retract")
+    serve.add_argument("--announce", action="store_true",
+                       help="advertise a temporary role and code on the selected LAN")
     args = parser.parse_args()
     if args.action == "serve":
         ip = ipaddress.IPv4Address(args.address)
@@ -199,7 +201,14 @@ def main():
             leaf = ssl.PEM_cert_to_DER_cert(pem + "-----END CERTIFICATE-----")
             print(args.role, "https://%s:%d" % server.server_address,
                   hashlib.sha256(leaf).hexdigest(), flush=True)
-            server.serve_forever()
+            if args.announce:
+                from .discovery import announce
+                role = "server" if args.role == "home" else "founder"
+                with announce(str(ip), server.server_port, role) as hint:
+                    print("Local discovery label", hint.label, flush=True)
+                    server.serve_forever()
+            else:
+                server.serve_forever()
         return
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("owner console required")
