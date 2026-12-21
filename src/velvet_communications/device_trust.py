@@ -65,6 +65,20 @@ class DeviceTrust:
             db.execute("INSERT INTO velvet_bindings VALUES (?,?)", (device, identity))
             self._record(db, "identity-bound", device)
 
+    def active_peers(self, key):
+        """For an explicitly configured check-in. Membership never goes on the wire."""
+        with self._transaction() as db:
+            row = db.execute("SELECT d.digest,b.identity_id FROM devices d "
+                             "JOIN velvet_bindings b ON d.id=b.device "
+                             "WHERE d.id=? AND d.state='active'", (key.device_id,)).fetchone()
+            if self._host != "home" or not row or not secrets.compare_digest(row[0], _digest(key.token)):
+                raise PermissionError("Check-in unavailable")
+            peers = db.execute("SELECT d.id FROM devices d JOIN velvet_bindings b ON d.id=b.device "
+                               "WHERE b.identity_id=? AND d.state='active' AND d.id<>?",
+                               (row[1], key.device_id)).fetchall()
+            self._record(db, "surface-check-in", key.device_id)
+            return {peer[0] for peer in peers}
+
     def identity_for(self, key):
         with self._transaction() as db:
             row = db.execute("SELECT d.digest,b.identity_id FROM devices d "

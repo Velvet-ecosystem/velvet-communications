@@ -146,14 +146,30 @@ class Client:
             raise ProtocolError("Invalid identity response")
         return parts[2]
 
+    def check_in(self):
+        """Publish this role for 30 seconds and return a point-in-time snapshot."""
+        server = self._server()
+        fields = self._request("check-in", limit=256).split("|")
+        if len(fields) != 4 or fields[:2] != ["aware-v1", server]:
+            raise ProtocolError("Invalid check-in")
+        roles = () if fields[3] == "-" else tuple(fields[3].split(","))
+        if len(roles) > 15 or tuple(sorted(roles)) != roles or any(
+                role not in ("android", "iphone", "founder", "home", "module", "server") for role in roles):
+            raise ProtocolError("Invalid surface list")
+        return Awareness(roles, None if fields[2] == "?" else self._offers(fields[2]))
+
     def profile(self) -> Tuple[str, ...]:
         server = self._server()
         parts = self._request("profile").split("|")
         if len(parts) != 3 or parts[:2] != ["server-v1", server]:
             raise ProtocolError("Profile identity mismatch")
-        if parts[2] == "-":
+        return self._offers(parts[2])
+
+    @staticmethod
+    def _offers(raw):
+        if raw == "-":
             return ()
-        names = tuple(parts[2].split(","))
+        names = tuple(raw.split(","))
         known = ("storage", "inference", "automation", "media", "jobs", "backup")
         if names != tuple(name for name in known if name in names):
             raise ProtocolError("Invalid service list")
@@ -189,3 +205,9 @@ class Client:
 
     def retract_latest(self, confirm: Callable[[Review], bool]) -> Optional[str]:
         return self._action("retract", confirm)
+
+
+@dataclass(frozen=True)
+class Awareness:
+    recent_roles: Tuple[str, ...]
+    offers: Optional[Tuple[str, ...]]

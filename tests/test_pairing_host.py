@@ -555,3 +555,51 @@ class BenchTests(unittest.TestCase):
         self.assertRaises(Refused, right.receive, a.device_id)
         self.assertNotIn(card.value, repr(owner.receipts()))
         self.assertNotIn(card.value.encode(), (self.folder / "home.sqlite3").read_bytes())
+
+    def test_check_in_privacy_and_expiry(self):
+        from dataclasses import replace
+        from velvet_communications.sdk import Refused, Awareness
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        a, b, other, guest, hidden = [endpoint.enroll(owner.invite()) for _ in range(5)]
+        for app in (a, b, other, guest, hidden):
+            owner.approve_status(app.device_id)
+            if app != guest:
+                owner.bind_identity(app.device_id, "c"*32 if app == other else "a"*32)
+        self.assertRaises(Refused, a.check_in)
+        now = [0]
+        owner = self.start("home", offers=["storage", "media"], profile_readers=[a.device_id],
+                           clock=lambda: now[0], surfaces=[a.device_id+":android", b.device_id+":founder",
+                           other.device_id+":iphone", guest.device_id+":home"])
+        a,b,other,guest,hidden = [replace(app, endpoint=self.endpoint()) for app in (a,b,other,guest,hidden)]
+        self.assertRaises(Refused, guest.check_in)
+        self.assertRaises(Refused, hidden.check_in)
+        self.assertRaises(Refused, replace(a, token="0"*64).check_in)
+        self.assertTrue(b.approved())
+        self.assertEqual(a.check_in(), Awareness((), ("storage", "media")))
+        self.assertEqual(other.check_in(), Awareness((), None))
+        self.assertEqual(b.check_in(), Awareness(("android",), None))
+        self.assertEqual(a.check_in().recent_roles, ("founder",))
+        now[0] = 30
+        self.assertFalse(a.check_in().recent_roles)
+        b.check_in()
+        owner.revoke(b.device_id)
+        self.assertFalse(a.check_in().recent_roles)
+        self.assertRaises(Refused, b.check_in)
+        self.assertNotIn("founder", repr(owner.receipts()))
+
+    def test_check_in_response_bounds(self):
+        from velvet_communications.sdk import Client, ProtocolError
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        prefix = "aware-v1|" + owner.server_id() + "|"
+        for raw in ["wrong|id|?|home", prefix+"backup,storage|-", prefix+"-|guest",
+                    prefix+"-|home,android", prefix+"-|"+",".join(["home"]*16), prefix+"?|home|more"]:
+            with patch.object(Client, "_request", return_value=raw):
+                self.assertRaises(ProtocolError, app.check_in)
+
+    def test_check_in_configuration(self):
+        for entries in [["*:android"], ["a"*32+":unknown"], ["a"*32+":home"]*2,
+                        [f"{n:032x}:module" for n in range(17)]]:
+            self.assertRaises(ValueError, self.start, "home", surfaces=entries)
+        self.assertRaises(ValueError, self.start, "founder", surfaces=["a"*32+":android"])
