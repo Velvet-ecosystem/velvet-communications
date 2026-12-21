@@ -10,6 +10,13 @@ Its central rule is simple:
 
 A V2V envelope may travel over local Ethernet, Wi-Fi, Tailscale, direct LoRa, Meshtastic, a private LoRaWAN/ChirpStack deployment, serial, cellular, or another approved carrier. Changing the carrier must not silently change peer identity, trust, message meaning, execution authority, or disclosure scope.
 
+## Developer preview
+
+[Start with the Python SDK](docs/C9_SDK.md) or use the
+[OpenAPI contract](docs/velvet-v1.openapi.yaml) to write a compatible adapter.
+The [disposable example](examples/sdk_bench.py) runs on loopback without an
+account, vehicle, live device or internet service.
+
 ## Privacy posture
 
 Velvet's ability to use many carriers does **not** mean Velvet is always transmitting owner information.

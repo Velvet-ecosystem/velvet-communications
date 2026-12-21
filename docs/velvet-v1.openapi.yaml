@@ -1,0 +1,361 @@
+openapi: 3.0.3
+info:
+  title: Velvet local pairing and application API
+  version: 1.0.0-preview
+  description: Bench only. Replace the reserved hostname with a verified endpoint. Require trusted TLS
+    and verify the exact leaf SHA-256 pin before any body is sent. No redirect, proxy, tracing or automatic
+    retry. All requests use fixed-length text/plain ASCII with no trailing newline. Authentication material
+    is inside the body. Never log it. Responses are non-cacheable. See C4 through C9 for authorization,
+    offer ordering and authenticated C7 payload rules. Generated clients need an independent transport
+    and permission review.
+servers:
+- url: https://velvet.invalid:8744
+paths:
+  /v1/pair/founder/redeem:
+    post:
+      operationId: founderRedeem
+      summary: Redeem a one-time invitation. Local approval is separate.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Invitation'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/Refused'
+  /v1/pair/founder/status:
+    post:
+      operationId: founderStatus
+      summary: Check this enrollment.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Refused'
+  /v1/pair/home/redeem:
+    post:
+      operationId: homeRedeem
+      summary: Redeem a one-time invitation. Local approval is separate.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Invitation'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/Refused'
+  /v1/pair/home/status:
+    post:
+      operationId: homeStatus
+      summary: Check this enrollment.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Refused'
+  /v1/pair/server/{server_id}/redeem:
+    post:
+      operationId: serverRedeem
+      summary: Redeem a one-time invitation. Local approval is separate.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Invitation'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/status:
+    post:
+      operationId: serverStatus
+      summary: Check this enrollment.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/founder/snapshot:
+    post:
+      operationId: founderSnapshot
+      summary: Read one Court-authorized host summary.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Snapshot'
+        default:
+          $ref: '#/components/responses/Refused'
+  /v1/pair/server/{server_id}/profile:
+    post:
+      operationId: serverProfile
+      summary: Read service declarations only.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/send:
+    post:
+      operationId: serverSend
+      summary: Queue one C7 encrypted exchange. Never send the private code.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Submission'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Queued'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/take:
+    post:
+      operationId: serverTake
+      summary: Consume one queued exchange, even if the reply is subsequently lost.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Pickup'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/review-check:
+    post:
+      operationId: serverReviewCheck
+      summary: Review pairing database check. Replaces an earlier review.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/CheckReview'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/run-check:
+    post:
+      operationId: serverRunCheck
+      summary: Confirm pairing database check within 30 seconds. Never retry automatically.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/CheckResult'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/review-retract:
+    post:
+      operationId: serverReviewRetract
+      summary: Review withdrawal of the latest uncollected handoff. Replaces an earlier review.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Credential'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/RetractReview'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+  /v1/pair/server/{server_id}/run-retract:
+    post:
+      operationId: serverRunRetract
+      summary: Confirm withdrawal of the latest uncollected handoff within 30 seconds. Never retry automatically.
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '200':
+          description: Validate exact response before use.
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/Withdrawn'
+        default:
+          $ref: '#/components/responses/Refused'
+    parameters:
+    - $ref: '#/components/parameters/ServerId'
+components:
+  schemas:
+    Invitation:
+      type: string
+      pattern: ^[0-9a-f]{64}$
+    Credential:
+      type: string
+      pattern: ^[0-9a-f]{32}[|][0-9a-f]{64}$
+    Confirmation:
+      type: string
+      pattern: ^[0-9a-f]{32}[|][0-9a-f]{64}[|][0-9a-f]{32}$
+    Submission:
+      type: string
+      pattern: ^[0-9a-f]{32}[|][0-9a-f]{64}[|][0-9a-f]{32}[|][A-Za-z0-9+/]{42,2760}={0,2}$
+      minLength: 175
+      maxLength: 2891
+    Pickup:
+      type: string
+      pattern: ^[0-9a-f]{32}[|][A-Za-z0-9+/]{42,2760}={0,2}$
+      minLength: 77
+      maxLength: 2793
+    Profile:
+      type: string
+      pattern: ^server-v1[|][0-9a-f]{32}[|](-|(storage|inference|automation|media|jobs|backup)(,(storage|inference|automation|media|jobs|backup)){0,5})$
+      description: Require matching server ID. Validate unique services in C6 order. No grants inferred.
+    Snapshot:
+      type: string
+      pattern: ^founder-v1[|](0|[1-9][0-9]{0,9})([|](0|[1-9][0-9]?|100)){2}$
+    CheckReview:
+      type: string
+      pattern: ^check[|][0-9a-f]{32}[|]-$
+    RetractReview:
+      type: string
+      pattern: ^retract[|][0-9a-f]{32}[|][0-9a-f]{32}$
+    Approval:
+      type: string
+      enum:
+      - approved
+      - denied
+    Queued:
+      type: string
+      enum:
+      - queued
+    CheckResult:
+      type: string
+      enum:
+      - check-ok
+      - check-issue
+    Withdrawn:
+      type: string
+      enum:
+      - retracted
+  parameters:
+    ServerId:
+      name: server_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+  responses:
+    Refused:
+      description: No usable result. 400 invalid or disabled, 403 denied, 409 conflicting or stale, 503
+        unavailable. Treat a lost response as unknown.
