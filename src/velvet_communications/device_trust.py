@@ -38,11 +38,42 @@ class DeviceTrust:
         if self._path.is_symlink():
             raise PermissionError("database link refused")
         self._clock = clock
+        self._host = host
         with self._transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS invites (digest BLOB PRIMARY KEY, issued INTEGER)")
             db.execute("CREATE TABLE IF NOT EXISTS devices "
                        "(id TEXT PRIMARY KEY, digest BLOB UNIQUE, state TEXT, issued INTEGER)")
             db.execute("CREATE TABLE IF NOT EXISTS receipts (at INTEGER, event TEXT, device TEXT)")
+
+            db.execute("CREATE TABLE IF NOT EXISTS velvet_bindings "
+                       "(device TEXT PRIMARY KEY, identity_id TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS identity_policy "
+                       "(slot INTEGER PRIMARY KEY CHECK(slot=1))")
+
+    def bind_identity(self, device, identity):
+        """Owner console only. Revoke and enroll afresh to change membership."""
+        if self._host != "home" or not all(type(v) is str and re.fullmatch(
+                "[0-9a-f]{32}", v) for v in (device, identity)):
+            raise ValueError("Expected server device and Velvet IDs")
+        with self._transaction() as db:
+            if not db.execute("SELECT 1 FROM devices WHERE id=? AND state='active'",
+                              (device,)).fetchone():
+                raise PermissionError("Active enrollment required")
+            if db.execute("SELECT 1 FROM velvet_bindings WHERE device=?", (device,)).fetchone():
+                raise PermissionError("Already bound")
+            db.execute("INSERT OR IGNORE INTO identity_policy VALUES (1)")
+            db.execute("INSERT INTO velvet_bindings VALUES (?,?)", (device, identity))
+            self._record(db, "identity-bound", device)
+
+    def identity_for(self, key):
+        with self._transaction() as db:
+            row = db.execute("SELECT d.digest,b.identity_id FROM devices d "
+                             "JOIN velvet_bindings b ON d.id=b.device "
+                             "WHERE d.id=? AND d.state='active'", (key.device_id,)).fetchone()
+            if not row or not secrets.compare_digest(row[0], _digest(key.token)):
+                raise PermissionError("Identity unavailable")
+            self._record(db, "identity-read", key.device_id)
+            return row[1]
 
     @contextmanager
     def _transaction(self):
@@ -107,6 +138,7 @@ class DeviceTrust:
             result = db.execute("DELETE FROM devices WHERE id=?", (device_id,))
             if result.rowcount != 1:
                 raise PermissionError("unknown device")
+            db.execute("DELETE FROM velvet_bindings WHERE device=?", (device_id,))
             self._record(db, "revoked", device_id)
 
     def permits(self, key, capability):
@@ -127,6 +159,9 @@ class DeviceTrust:
             return allowed
 
     def handoff_allowed(self, key, peer, action):
+        return bool(self.handoff_scope(key, peer, action))
+
+    def handoff_scope(self, key, peer, action):
         """Authenticate both active records after the relay checks its explicit route."""
         if action not in ("send", "take") or peer == key.device_id:
             return False
@@ -138,8 +173,16 @@ class DeviceTrust:
             if not db.execute("SELECT 1 FROM devices WHERE id=? AND state='active'",
                               (peer,)).fetchone():
                 return False
+            scope = "legacy"
+            if db.execute("SELECT 1 FROM identity_policy").fetchone():
+                match = db.execute("SELECT a.identity_id FROM velvet_bindings a "
+                                   "JOIN velvet_bindings b ON a.identity_id=b.identity_id "
+                                   "WHERE a.device=? AND b.device=?", (key.device_id, peer)).fetchone()
+                if not match:
+                    return False
+                scope = match[0]
             self._record(db, "handoff-" + action + "-authorized", key.device_id)
-            return True
+            return scope
 
     @contextmanager
     def action_session(self, key, action):

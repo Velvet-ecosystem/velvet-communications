@@ -41,7 +41,8 @@ class _Handler(BaseHTTPRequestHandler):
         profile = scoped and self.path == prefix + "profile"
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
         reading = self.path == prefix + "snapshot"
-        if (reading and server.readers) or (profile and server.profile_readers):
+        identity = scoped and self.path == prefix + "identity"
+        if identity or (reading and server.readers) or (profile and server.profile_readers):
             size = 97
         operation = None
         if scoped and server.actions.grants:
@@ -81,6 +82,12 @@ class _Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(b"[0-9a-f]{32}\\|[0-9a-f]{64}", raw):
             return self._reply(400)
         key = Credential(*raw.decode("ascii").split("|"))
+        if identity:
+            try:
+                value = server.registry.identity_for(key)
+            except PermissionError:
+                return self._reply(403)
+            return self._reply(200, ("velvet-v1|" + server.server_id + "|" + value).encode("ascii"))
         ok = server.registry.permits(key, STATUS)
         if profile:
             if not ok or key.device_id not in server.profile_readers:
@@ -164,7 +171,7 @@ def main():
     parser.add_argument("role", choices=["founder", "home"])
     parser.add_argument("directory", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("invite", "list", "approve", "revoke", "actions"):
+    for action in ("invite", "list", "approve", "revoke", "actions", "bind-identity"):
         commands.add_parser(action)
     serve = commands.add_parser("serve")
     serve.add_argument("address")
@@ -229,7 +236,21 @@ def main():
         device = input("Compare both screens. Enter full device ID to " + args.action + ": ")
         if not re.fullmatch("[0-9a-f]{32}", device):
             parser.error("invalid ID")
-        if args.action == "approve":
+        if args.action == "bind-identity":
+            if args.role != "home":
+                parser.error("Use a server registry")
+            import secrets
+            value = input("Existing Velvet ID or NEW to generate one > ")
+            if value == "NEW":
+                value = secrets.token_hex(16)
+            if not re.fullmatch("[0-9a-f]{32}", value):
+                parser.error("invalid Velvet ID")
+            print("Velvet ID", value)
+            print("Enables same-identity handoffs only, including after restart.")
+            if input("Type BIND to confirm > ") != "BIND":
+                return
+            registry.bind_identity(device, value)
+        elif args.action == "approve":
             registry.approve_status(device)
         else:
             registry.revoke(device)

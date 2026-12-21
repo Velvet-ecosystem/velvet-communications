@@ -10,7 +10,7 @@ class RelayTests(unittest.TestCase):
         now = [0]
         relay = Handoff([a+":"+b], lambda: now[0])
         reg = Mock()
-        reg.handoff_allowed.return_value = True
+        reg.handoff_scope.return_value = "legacy"
         header = (a+"|"+"c"*64+"|"+b+"|").encode()
         for invalid in (b"x"*45, b"*"*60, base64.b64encode(bytes(2070))):
             self.assertEqual(relay.handle(reg, "send", header+invalid)[0], 400)
@@ -30,7 +30,7 @@ class RelayTests(unittest.TestCase):
         now = [0]
         relay = Handoff([a+":"+b], lambda: now[0])
         reg = Mock()
-        reg.handoff_allowed.return_value = True
+        reg.handoff_scope.return_value = "legacy"
         body = (a+"|"+"c"*64+"|"+b+"|").encode() + base64.b64encode(bytes(72))
         self.assertEqual(relay.handle(reg, "send", body)[0], 200)
         now[0] = 120

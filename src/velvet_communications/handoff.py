@@ -48,7 +48,10 @@ class Handoff:
             if not 31 <= len(box) <= 2069 or base64.b64encode(box) != data:
                 return 400, b""
             sender = key.device_id
-            if (sender, recipient) not in self.routes or not registry.handoff_allowed(key, recipient, action):
+            if (sender, recipient) not in self.routes:
+                return 403, b""
+            scope = registry.handoff_scope(key, recipient, action)
+            if not scope:
                 return 403, b""
             digest = hashlib.sha256(box).digest()
             if recipient in self.pending or digest in self.recent:
@@ -56,7 +59,7 @@ class Handoff:
             if len(self.recent) >= 4096:
                 return 503, b""
             self.recent[digest] = self.clock() + 600
-            self.pending[recipient] = (sender, self.clock() + 120, data, secrets.token_hex(16))
+            self.pending[recipient] = (sender, self.clock() + 120, data, (secrets.token_hex(16), scope))
             return 200, b"queued"
         if action != "take" or len(raw) != 97:
             return 400, b""
@@ -64,8 +67,11 @@ class Handoff:
         item = self.pending.get(recipient)
         if not item:
             return 403, b""
-        sender, deadline, data, _ = item
-        if (sender, recipient) not in self.routes or not registry.handoff_allowed(key, sender, action):
+        sender, deadline, data, (_, original_scope) = item
+        if (sender, recipient) not in self.routes:
+            return 403, b""
+        scope = registry.handoff_scope(key, sender, action)
+        if not scope or scope != original_scope:
             return 403, b""
         del self.pending[recipient]
         if self.clock() >= deadline:
