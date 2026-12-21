@@ -21,6 +21,7 @@ classifiers = [
 [project.optional-dependencies]
 dev = ["pytest>=7.4,<9", "cryptography>=43", "PyYAML>=6"]
 handoff = ["cryptography>=43"]
+discovery = ["zeroconf>=0.132"]
 
 [project.urls]
 Repository = "https://github.com/Velvet-ecosystem/velvet-communications"
