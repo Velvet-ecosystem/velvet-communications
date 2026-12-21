@@ -258,3 +258,97 @@ class BenchTests(unittest.TestCase):
         pending = review()
         self.start("home", actions=config)
         self.assertEqual(self.post(path+"run-check", pending)[0], 409)
+
+    def endpoint(self, role="server"):
+        import hashlib
+        from velvet_communications.sdk import Endpoint
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(self.cert.read_text())).hexdigest()
+        server_id = self.server.server_id if role == "server" else None
+        return Endpoint("127.0.0.1", self.server.server_port, pin, role, server_id, str(self.cert))
+
+    def test_sdk_trust_and_enrollment(self):
+        from dataclasses import replace
+        from velvet_communications.sdk import ProtocolError, Refused
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        invite = owner.invite()
+        for invalid in (replace(endpoint, pin="0"*64), replace(endpoint, cafile=None)):
+            with self.assertRaises(ProtocolError):
+                invalid.enroll(invite)
+        self.assertEqual(owner.devices(), [])
+        app = endpoint.enroll(invite)
+        self.assertNotIn(app.token, repr(app))
+        self.assertFalse(app.approved())
+        owner.approve_status(app.device_id)
+        self.assertTrue(app.approved())
+        with self.assertRaises(Refused):
+            app.profile()
+        owner.revoke(app.device_id)
+        self.assertFalse(app.approved())
+
+    def test_sdk_profile_and_actions(self):
+        from velvet_communications.sdk import Refused
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        self.server.profile_readers = frozenset([app.device_id])
+        self.server.actions.grants.add((app.device_id, "check"))
+        self.assertEqual(app.profile(), ())
+        self.assertIsNone(app.check_database(lambda review: False))
+        self.assertIsNone(app.check_database(lambda review: 1))
+        self.assertNotIn("action-check-ok", repr(owner.receipts()))
+
+        def approve(review):
+            self.assertEqual(review.action, "check")
+            self.assertEqual(review.server_id, owner.server_id())
+            self.assertIsNone(review.recipient)
+            return True
+
+        self.assertEqual(app.check_database(approve), "check-ok")
+
+        def revoke(review):
+            owner.revoke(app.device_id)
+            return True
+
+        with self.assertRaises(Refused):
+            app.check_database(revoke)
+
+    def test_sdk_founder_and_legacy(self):
+        owner = self.start("founder")
+        app = self.endpoint("founder").enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        self.server.readers = frozenset([app.device_id])
+        with patch("velvet_communications.pairing_host.snapshot", return_value=b"founder-v1|72|43|100"):
+            self.assertEqual(app.snapshot().available_ram_percent, 43)
+        self.assertRaises(ValueError, app.profile)
+        self.assertRaises(ValueError, app.check_database, lambda _: True)
+        home = self.start("home")
+        legacy = self.endpoint("home").enroll(home.invite())
+        home.approve_status(legacy.device_id)
+        self.assertTrue(legacy.approved())
+        self.assertRaises(ValueError, legacy.snapshot)
+
+    def test_sdk_handoff_and_retraction(self):
+        try:
+            import cryptography
+        except ImportError:
+            self.skipTest("install handoff extra")
+        from velvet_communications.sdk import ProtocolError, Refused
+        from velvet_communications.sdk_handoff import send, take, Exchange
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        a, b = [endpoint.enroll(owner.invite()) for _ in range(2)]
+        for app in (a, b):
+            owner.approve_status(app.device_id)
+        self.server.relay.routes.add((a.device_id, b.device_id))
+        self.server.actions.grants.add((a.device_id, "retract"))
+        sample = Exchange("Question?", "Synthetic memory 🌙")
+        code = send(a, b.device_id, sample)
+        item = take(b)
+        self.assertEqual(item.sender, a.device_id)
+        self.assertRaises(ProtocolError, item.preview, "0"*32)
+        self.assertEqual(item.preview(code), sample)
+        self.assertRaises(Refused, take, b)
+        send(a, b.device_id, sample)
+        self.assertEqual(a.retract_latest(lambda r: r.recipient == b.device_id), "retracted")
+        self.assertRaises(Refused, take, b)
