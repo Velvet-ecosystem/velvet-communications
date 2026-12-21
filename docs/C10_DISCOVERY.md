@@ -42,3 +42,24 @@ on the host to remove approval.
 1. Confirm a silent host produces no new label. Restart with announcements and compare the console code on both phones.
 2. Stop the host during a search and check removal after the goodbye arrives. Check that closing the view clears observations and that a finished search expires.
 3. Confirm no pairing request or saved server appears from browsing. Pair manually, approve the client, refresh the profile, revoke approval and verify the next refresh removes access to the cached profile.
+
+## C11 reconnect after a network change
+
+On disconnect or lock call `registry.offline()` on the registry worker.
+When the owner selects a saved connection, call `registry.reconnect(client)`
+on that worker. This clears all observations before checking status. Only
+after an approved response should the UI request a fresh server profile via
+`registry.refresh(client, include_profile=True)`. Keep local tools available
+while waiting. The SDK does not monitor network changes automatically.
+
+On mobile choose Reconnect in the saved host's trust screen. A temporary
+connection failure can cause one more status request after one second.
+Denial, malformed replies and certificate failures require attention.
+There is no fallback to another server. If the address changed, verify
+the new endpoint independently. Check host receipts for uncertain writes.
+
+Bench check with two LANs using overlapping addresses. Switch from the
+approved host to a different host and verify the saved pin blocks access.
+Switch back, restore connectivity and check approval again. Repeat with
+approval revoked and confirm services are unavailable. Verify local notes
+remain usable throughout.

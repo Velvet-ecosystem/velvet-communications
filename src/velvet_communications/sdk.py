@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import re
 import secrets
+import socket
 import ssl
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Tuple
@@ -11,6 +12,10 @@ from typing import Callable, Optional, Tuple
 
 class ProtocolError(Exception):
     """Peer response or transport could not be verified."""
+
+
+class LinkLost(ProtocolError):
+    """Transient network failure. The outcome of any write remains unknown."""
 
 
 class Refused(ProtocolError):
@@ -76,6 +81,8 @@ class Endpoint:
             if len(data) != length:
                 raise ProtocolError("Incomplete response")
             return data.decode("ascii")
+        except (socket.timeout, TimeoutError, ConnectionError):
+            raise LinkLost("Connection interrupted") from None
         except (OSError, http.client.HTTPException, UnicodeError):
             raise ProtocolError("Unverified connection or incomplete reply") from None
         finally:
