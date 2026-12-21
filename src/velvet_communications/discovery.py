@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Tuple
 
-from .sdk import Client, Endpoint, ProtocolError, Refused
+from .sdk import Client, Endpoint, LinkLost, ProtocolError, Refused
 
 SERVICE = "_velvet._tcp.local."
 LIMIT = 32
@@ -130,7 +130,19 @@ class Registry:
         self._clock = clock
         self._records = {}
 
+    def offline(self):
+        """Call on disconnect or lock. Drop all observations without network I/O."""
+        self._records.clear()
+
+    def reconnect(self, client: Client) -> Observation:
+        """On explicit host selection discard previous services and probe only status."""
+        self.offline()
+        return self._check(client, False, True)
+
     def refresh(self, client: Client, *, include_profile=False) -> Observation:
+        return self._check(client, include_profile, False)
+
+    def _check(self, client, include_profile, reconnect):
         if type(client) is not Client or type(client.endpoint) is not Endpoint:
             raise TypeError("Refresh requires an independently enrolled SDK client")
         if include_profile and client.endpoint.role != "server":
@@ -139,10 +151,19 @@ class Registry:
         self._records.pop(key, None)
         offers = ()
         try:
-            state = "approved" if client.approved() else "denied"
+            try:
+                approved = client.approved()
+            except LinkLost:
+                if not reconnect:
+                    raise
+                time.sleep(1)
+                approved = client.approved()
+            state = "approved" if approved else "denied"
             if state == "approved" and include_profile:
                 offers = client.profile()
                 state = "profile"
+        except LinkLost:
+            state = "offline"
         except Refused:
             state = "refused"
         except (ProtocolError, OSError):
