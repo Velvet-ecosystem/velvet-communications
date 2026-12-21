@@ -120,6 +120,17 @@ class Observation:
     checked_at: float = field(default=0, repr=False)
 
 
+SERVICES = ("storage", "inference", "automation", "media", "jobs", "backup")
+
+
+@dataclass(frozen=True)
+class ServicePlan:
+    """An advisory snapshot. A profile is never an execution grant."""
+    service: str
+    state: str
+    candidates: Tuple[Tuple[Endpoint, str], ...] = field(default=(), repr=False)
+
+
 class Registry:
     """Session-only observations, scoped by verified endpoint and app enrollment.
 
@@ -181,6 +192,39 @@ class Registry:
             if not 0 <= now - result.checked_at < 30:
                 self._records[key] = Observation("stale", (), result.checked_at)
         return dict(self._records)
+
+    def plan(self, service, *, local_available, candidates=()):
+        """Offline decision over the caller's explicit shortlist for this request."""
+        if type(service) is not str or service not in SERVICES or type(local_available) is not bool:
+            raise ValueError("Expected a known service and a local availability result")
+        if local_available:
+            return ServicePlan(service, "local")
+        observations = self.records()
+        matches = []
+        for client in candidates:
+            if type(client) is not Client or type(client.endpoint) is not Endpoint:
+                raise TypeError("Use enrolled clients only")
+            if client.endpoint.role != "server":
+                continue
+            key = (client.endpoint, client.device_id)
+            record = observations.get(key)
+            if record and record.state == "profile" and service in record.offers and key not in matches:
+                matches.append(key)
+        state = "choose" if len(matches) > 1 else "review" if matches else "unavailable"
+        return ServicePlan(service, state, tuple(matches))
+
+    def review(self, plan, selected):
+        """Explicitly refresh only the selected candidate. Never fail over or run a job."""
+        if (type(plan) is not ServicePlan or plan.state not in ("review", "choose")
+                or type(selected) is not Client or
+                (selected.endpoint, selected.device_id) not in plan.candidates):
+            raise ValueError("Select a listed server enrollment")
+        def current():
+            return self.plan(plan.service, local_available=False, candidates=(selected,))
+        if current().state == "unavailable":
+            return ServicePlan(plan.service, "unavailable")
+        self.refresh(selected, include_profile=True)
+        return current()
 
     def forget(self, client: Client):
         self._records.pop((client.endpoint, client.device_id), None)
