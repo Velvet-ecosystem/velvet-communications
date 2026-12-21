@@ -95,3 +95,42 @@ class DiscoveryTests(unittest.TestCase):
                 registry.refresh(Client(endpoint, f"{i:032x}", "c"*64))
             self.assertEqual(len(registry.records()), 32)
             self.assertNotIn((endpoint, "0"*32), registry.records())
+
+    def test_local_default_and_no_implicit_contact(self):
+        registry = Registry()
+        with patch.object(Endpoint, "_post", side_effect=AssertionError("unexpected network")):
+            self.assertEqual(registry.plan("jobs", local_available=True).state, "local")
+            self.assertEqual(registry.plan("jobs", local_available=False).state, "unavailable")
+            self.assertRaises(ValueError, registry.plan, "actuate", local_available=True)
+            self.assertRaises(ValueError, registry.plan, "jobs", local_available=1)
+            self.assertRaises(TypeError, registry.plan, "media", local_available=False,
+                              candidates=[Hint("server", "a"*12)])
+
+    def test_scoped_routing_expiry_and_ties(self):
+        from dataclasses import replace
+        now = [1]
+        registry = Registry(clock=lambda: now[0])
+        first = Client(Endpoint("10.0.0.2", 8744, "a"*64, "server", "b"*32), "c"*32, "d"*64)
+        second = replace(first, endpoint=replace(first.endpoint, pin="e"*64, server_id="f"*32))
+        def plan(*clients):
+            return registry.plan("media", local_available=False, candidates=clients)
+        with patch.object(Client, "approved", return_value=True), patch.object(
+                Client, "profile", return_value=("media",)):
+            for app in (first, second):
+                registry.refresh(app, include_profile=True)
+        self.assertEqual(plan().state, "unavailable")
+        self.assertEqual(plan(replace(first, device_id="1"*32)).state, "unavailable")
+        self.assertEqual(plan(first, first).state, "review")
+        both = plan(first, second)
+        self.assertEqual(both.state, "choose")
+        self.assertNotIn(first.token, repr(both))
+        self.assertRaises(ValueError, registry.review, plan(first), second)
+        with patch.object(Endpoint, "_post", side_effect=OSError()) as post:
+            self.assertEqual(registry.review(both, first).state, "unavailable")
+            post.assert_called_once()
+            self.assertEqual(plan(second).state, "review")
+            now[0] += 30
+            self.assertEqual(registry.review(both, second).state, "unavailable")
+            post.assert_called_once()
+        registry.offline()
+        self.assertFalse(plan(first, second).candidates)

@@ -603,3 +603,20 @@ class BenchTests(unittest.TestCase):
                         [f"{n:032x}:module" for n in range(17)]]:
             self.assertRaises(ValueError, self.start, "home", surfaces=entries)
         self.assertRaises(ValueError, self.start, "founder", surfaces=["a"*32+":android"])
+
+    def test_service_review_revocation_over_tls(self):
+        from dataclasses import replace
+        from velvet_communications.discovery import Registry
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        owner = self.start("home", offers=["inference"], profile_readers=[app.device_id])
+        app = replace(app, endpoint=self.endpoint())
+        registry = Registry()
+        registry.refresh(app, include_profile=True)
+        plan = registry.plan("inference", local_available=False, candidates=[app])
+        self.assertEqual(registry.review(plan, app).state, "review")
+        self.assertFalse(registry.plan("jobs", local_available=False, candidates=[app]).candidates)
+        owner.revoke(app.device_id)
+        self.assertEqual(registry.review(plan, app).state, "unavailable")
+        self.assertFalse(self.server.seen)
