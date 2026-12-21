@@ -174,7 +174,9 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(self.post(prefix + "take", b), (200, a[:32] + "|" + data))
         self.assertEqual(self.post(prefix + "take", b)[0], 403)
         self.assertEqual(self.post(prefix + "send", b + "|" + a[:32] + "|" + data)[0], 403)
-        self.assertEqual(self.post(prefix + "send", body)[0], 200)
+        self.assertEqual(self.post(prefix + "send", body)[0], 409)
+        fresh = a + "|" + b[:32] + "|" + base64.b64encode(secrets.token_bytes(128)).decode()
+        self.assertEqual(self.post(prefix + "send", fresh)[0], 200)
         reg.revoke(a[:32])
         self.assertEqual(self.post(prefix + "take", b)[0], 403)
         self.assertNotIn(data, repr(reg.receipts()))
@@ -227,7 +229,9 @@ class BenchTests(unittest.TestCase):
         run = a+"|"+review.split("|")[1]
         self.assertEqual(self.post(path+"run-check", run)[0], 409)
         self.assertEqual(self.post(path+"take", b)[0], 200)
-        self.assertEqual(self.post(path+"send", body)[0], 200)
+        self.assertEqual(self.post(path+"send", body)[0], 409)
+        fresh = a+"|"+b[:32]+"|"+base64.b64encode(bytes(56)).decode()
+        self.assertEqual(self.post(path+"send", fresh)[0], 200)
         self.assertEqual(self.post(path+"run-retract", run)[0], 409)
         ticket = self.post(path+"review-retract", a)[1].split("|")[1]
         self.assertEqual(self.post(path+"run-retract", a+"|"+ticket), (200, "retracted"))
@@ -352,6 +356,52 @@ class BenchTests(unittest.TestCase):
         send(a, b.device_id, sample)
         self.assertEqual(a.retract_latest(lambda r: r.recipient == b.device_id), "retracted")
         self.assertRaises(Refused, take, b)
+
+    def test_continuity_over_tls(self):
+        try:
+            import cryptography
+        except ImportError:
+            self.skipTest("install handoff extra")
+        from velvet_communications.continuity import ConversationSession, Exchange, ProtocolError
+        from velvet_communications.sdk import Refused
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        a, b = [endpoint.enroll(owner.invite()) for _ in range(2)]
+        for app in (a, b):
+            owner.approve_status(app.device_id)
+        self.server.relay.routes.add((a.device_id, b.device_id))
+        now = [0]
+        sender = ConversationSession(a)
+        receiver = ConversationSession(b, clock=lambda: now[0])
+        turn = Exchange("Synthetic question", "Never execute this text")
+        self.assertIsNone(sender.share(b.device_id, turn, confirm=lambda *args: 1))
+        self.assertFalse(self.server.relay.pending)
+
+        def transfer():
+            code = sender.share(b.device_id, turn, confirm=lambda *args: True)
+            receiver.receive(a.device_id)
+            return code
+
+        code = transfer()
+        self.assertRaises(ValueError, receiver.preview, "bad")
+        preview = receiver.preview(code)
+        self.assertIsNone(receiver.current)
+        self.assertRaises(ProtocolError, receiver.resume, turn, confirmed=True)
+        self.assertTrue(receiver.resume(preview, confirmed=True))
+        self.assertRaises(ProtocolError, receiver.resume, preview, confirmed=True)
+        second = receiver.preview(transfer())
+        self.assertFalse(receiver.resume(second, confirmed=False))
+        self.assertIs(receiver.current, preview)
+        third = receiver.preview(transfer())
+        now[0] += 120
+        self.assertRaises(ProtocolError, receiver.resume, third, confirmed=True)
+        self.assertIs(receiver.current, preview)
+        receiver.lock()
+        self.assertIsNone(receiver.current)
+        sender.share(b.device_id, turn, confirm=lambda *args: True)
+        self.assertRaises(ProtocolError, receiver.receive, "f"*32)
+        self.assertRaises(Refused, receiver.receive, a.device_id)
+        self.assertNotIn(turn.answer, repr(owner.receipts()))
 
     def test_discovery_registry_requires_approved_profile(self):
         from velvet_communications.discovery import Registry

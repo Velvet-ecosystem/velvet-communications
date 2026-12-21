@@ -24,3 +24,18 @@ class RelayTests(unittest.TestCase):
     def test_invalid_routes(self):
         for route in ("*", "a"*32+":"+"a"*32, "malformed"):
             self.assertRaises(ValueError, Handoff, [route])
+
+    def test_expired_item_cannot_be_requeued_immediately(self):
+        a, b = "a"*32, "b"*32
+        now = [0]
+        relay = Handoff([a+":"+b], lambda: now[0])
+        reg = Mock()
+        reg.handoff_allowed.return_value = True
+        body = (a+"|"+"c"*64+"|"+b+"|").encode() + base64.b64encode(bytes(72))
+        self.assertEqual(relay.handle(reg, "send", body)[0], 200)
+        now[0] = 120
+        self.assertEqual(relay.handle(reg, "send", body)[0], 409)
+        self.assertFalse(relay.pending)
+        now[0] = 600
+        relay.expire()
+        self.assertFalse(relay.recent)
