@@ -51,13 +51,16 @@ class _Handler(BaseHTTPRequestHandler):
                 operation = name
                 size = 97 if name.startswith("review-") else 130
         transfer = None
-        if scoped and server.relay.routes:
-            if self.path == prefix + "send":
+        memory = scoped and self.path in (prefix + "memory-send", prefix + "memory-take")
+        relay = server.memory if memory else server.relay
+        route = prefix + "memory-" if memory else prefix
+        if scoped and relay.routes:
+            if self.path == route + "send":
                 length = self.headers.get("Content-Length", "")
                 if not re.fullmatch("[0-9]{3,4}", length) or not 175 <= int(length) <= 2891:
                     return self._reply(400)
                 transfer, size = "send", int(length)
-            elif self.path == prefix + "take":
+            elif self.path == route + "take":
                 transfer, size = "take", 97
         if (not size or self.requestline.split()[1] != self.path
                 or self.headers.get_all("Content-Length") != [str(size)]
@@ -70,7 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
         if operation:
             return self._reply(*server.actions.handle(server.registry, server.relay, operation, raw))
         if transfer:
-            return self._reply(*server.relay.handle(server.registry, transfer, raw))
+            return self._reply(*relay.handle(server.registry, transfer, raw))
         if size == 64:
             if not re.fullmatch(b"[0-9a-f]{64}", raw):
                 return self._reply(400)
@@ -110,10 +113,11 @@ class _Handler(BaseHTTPRequestHandler):
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
-                 profile_readers=(), offers=(), handoffs=(), actions=()):
+                 profile_readers=(), offers=(), handoffs=(), actions=(), memories=()):
         self.actions = ServerActions(role, actions)
         self.relay = Handoff(handoffs)
-        if role != "home" and self.relay.routes:
+        self.memory = Handoff(memories, require_identity=True)
+        if role != "home" and (self.relay.routes or self.memory.routes):
             raise ValueError("handoff requires a server registry")
         self.profile_readers = frozenset(profile_readers)
         offers = frozenset(offers)
@@ -140,10 +144,12 @@ class PairingBench(HTTPServer):
     def service_actions(self):
         self.actions.expire()
         self.relay.expire()
+        self.memory.expire()
 
     def server_close(self):
         self.actions.pending.clear()
         self.relay.pending.clear()
+        self.memory.pending.clear()
         super().server_close()
 
     def get_request(self):
@@ -184,6 +190,8 @@ def main():
                        help="allow this approved server device to inspect the profile")
     serve.add_argument("--offer", choices=OFFERS, action="append", default=[],
                        help="declare a service category, without granting access")
+    serve.add_argument("--memory-route", action="append", default=[],
+                       help="allow one same-identity memory direction, sender:recipient")
     serve.add_argument("--handoff", action="append", default=[],
                        help="allow one direction between approved IDs, sender:recipient")
     serve.add_argument("--allow-action", action="append", default=[],
@@ -201,7 +209,7 @@ def main():
         with PairingBench((str(ip), args.port), args.directory, args.role,
                           args.certificate, args.private_key, readers=args.reader,
                           profile_readers=args.profile_reader, offers=args.offer,
-                          handoffs=args.handoff, actions=args.allow_action) as server:
+                          handoffs=args.handoff, actions=args.allow_action, memories=args.memory_route) as server:
             if args.role == "home":
                 print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]

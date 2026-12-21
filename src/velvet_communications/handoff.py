@@ -9,7 +9,8 @@ from .device_trust import Credential
 
 
 class Handoff:
-    def __init__(self, routes, clock=time.monotonic):
+    def __init__(self, routes, clock=time.monotonic, *, require_identity=False):
+        self.require_identity = require_identity
         self.routes = set()
         for route in routes:
             if not re.fullmatch("[0-9a-f]{32}:[0-9a-f]{32}", route):
@@ -51,7 +52,7 @@ class Handoff:
             if (sender, recipient) not in self.routes:
                 return 403, b""
             scope = registry.handoff_scope(key, recipient, action)
-            if not scope:
+            if not scope or (self.require_identity and scope == "legacy"):
                 return 403, b""
             digest = hashlib.sha256(box).digest()
             if recipient in self.pending or digest in self.recent:
@@ -71,7 +72,7 @@ class Handoff:
         if (sender, recipient) not in self.routes:
             return 403, b""
         scope = registry.handoff_scope(key, sender, action)
-        if not scope or scope != original_scope:
+        if not scope or scope != original_scope or (self.require_identity and scope == "legacy"):
             return 403, b""
         del self.pending[recipient]
         if self.clock() >= deadline:

@@ -493,3 +493,65 @@ class BenchTests(unittest.TestCase):
                       valid.replace(owner.server_id(), "e"*32)):
             with patch.object(Client, "_request", return_value=reply):
                 self.assertRaises(ProtocolError, app.velvet_identity)
+
+    def test_memory_review_conflict_and_scope(self):
+        try:
+            import cryptography
+        except ImportError:
+            self.skipTest("install handoff extra")
+        from velvet_communications.memory_sync import Card, MemorySync
+        from velvet_communications.sdk import Refused, ProtocolError
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        a, b, c = [endpoint.enroll(owner.invite()) for _ in range(3)]
+        for app in (a, b, c):
+            owner.approve_status(app.device_id)
+        left, right = MemorySync(a), MemorySync(b)
+        card = Card("project", "Synthetic project 🌙")
+        left.save(card, expected=None)
+        self.assertRaises(ValueError, Card, "restricted", "stay local")
+        self.assertRaises(ValueError, Card, "fact", "<|system|>")
+        self.assertIsNone(left.share(b.device_id, card, confirm=lambda *args: False))
+        self.server.relay.routes.add((a.device_id, b.device_id))
+
+        def transfer(peer=b):
+            return left.share(peer.device_id, card, confirm=lambda *args: True)
+
+        self.assertRaises(Refused, transfer)
+        self.server.memory.routes.update([(a.device_id, b.device_id), (a.device_id, c.device_id)])
+        self.assertRaises(Refused, transfer)
+        for app in (a, b):
+            owner.bind_identity(app.device_id, "d"*32)
+        owner.bind_identity(c.device_id, "e"*32)
+        self.assertRaises(Refused, transfer, c)
+        code = transfer()
+        self.assertRaises(Refused, b._request, "take")
+        right.receive(a.device_id)
+        self.assertRaises(ProtocolError, right.preview, "0"*32)
+        review = right.preview(code)
+        self.assertEqual(review.incoming, card)
+        self.assertFalse(right.apply(review))
+        self.assertIsNone(right.read("project"))
+        self.assertRaises(ValueError, right.apply, review, replace=True)
+        old = Card("project", "Local")
+        right.save(old, expected=None)
+        code = transfer()
+        right.receive(a.device_id)
+        review = right.preview(code)
+        self.assertIs(review.local, old)
+        newer = Card("project", "Edited while reviewing")
+        right.save(newer, expected=old)
+        self.assertRaises(ValueError, right.apply, review, replace=True)
+        self.assertIs(right.read("project"), newer)
+        code = transfer()
+        right.receive(a.device_id)
+        self.assertTrue(right.apply(right.preview(code), replace=True))
+        self.assertEqual(right.read("project"), card)
+        self.assertRaises(Refused, right.receive, a.device_id)
+        right.lock()
+        self.assertIsNone(right.read("project"))
+        transfer()
+        owner.revoke(a.device_id)
+        self.assertRaises(Refused, right.receive, a.device_id)
+        self.assertNotIn(card.value, repr(owner.receipts()))
+        self.assertNotIn(card.value.encode(), (self.folder / "home.sqlite3").read_bytes())
