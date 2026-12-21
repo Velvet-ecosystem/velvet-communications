@@ -42,7 +42,8 @@ class _Handler(BaseHTTPRequestHandler):
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
         reading = self.path == prefix + "snapshot"
         identity = scoped and self.path == prefix + "identity"
-        if identity or (reading and server.readers) or (profile and server.profile_readers):
+        checkin = scoped and self.path == prefix + "check-in" and bool(server.surfaces)
+        if checkin or identity or (reading and server.readers) or (profile and server.profile_readers):
             size = 97
         operation = None
         if scoped and server.actions.grants:
@@ -85,6 +86,19 @@ class _Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(b"[0-9a-f]{32}\\|[0-9a-f]{64}", raw):
             return self._reply(400)
         key = Credential(*raw.decode("ascii").split("|"))
+        if checkin:
+            if key.device_id not in server.surfaces:
+                return self._reply(403)
+            try:
+                peers = server.registry.active_peers(key)
+            except PermissionError:
+                return self._reply(403)
+            server.expire_surfaces()
+            server.seen[key.device_id] = server.clock()
+            roles = sorted(server.surfaces[peer] for peer in peers if peer in server.seen)
+            offers = server.profile.split(b"|")[2].decode("ascii") if key.device_id in server.profile_readers else "?"
+            return self._reply(200, ("aware-v1|" + server.server_id + "|" + offers + "|" +
+                                     (",".join(roles) or "-")).encode("ascii"))
         if identity:
             try:
                 value = server.registry.identity_for(key)
@@ -113,7 +127,18 @@ class _Handler(BaseHTTPRequestHandler):
 class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
-                 profile_readers=(), offers=(), handoffs=(), actions=(), memories=()):
+                 profile_readers=(), offers=(), handoffs=(), actions=(), memories=(),
+                 surfaces=(), clock=time.monotonic):
+        self.clock = clock
+        self.surfaces = {}
+        self.seen = {}
+        for entry in surfaces:
+            if role != "home" or not re.fullmatch("[0-9a-f]{32}:(android|iphone|founder|home|module|server)", entry):
+                raise ValueError("Expected device ID and surface role")
+            device, label = entry.split(":")
+            if device in self.surfaces or len(self.surfaces) >= 16:
+                raise ValueError("Choose up to 16 distinct devices")
+            self.surfaces[device] = label
         self.actions = ServerActions(role, actions)
         self.relay = Handoff(handoffs)
         self.memory = Handoff(memories, require_identity=True)
@@ -141,12 +166,20 @@ class PairingBench(HTTPServer):
         self.recent = deque()
         super().__init__(address, _Handler)
 
+    def expire_surfaces(self):
+        now = self.clock()
+        for device, stamp in list(self.seen.items()):
+            if not 0 <= now - stamp < 30:
+                del self.seen[device]
+
     def service_actions(self):
+        self.expire_surfaces()
         self.actions.expire()
         self.relay.expire()
         self.memory.expire()
 
     def server_close(self):
+        self.seen.clear()
         self.actions.pending.clear()
         self.relay.pending.clear()
         self.memory.pending.clear()
@@ -186,6 +219,8 @@ def main():
     serve.add_argument("--port", type=int, default=8744)
     serve.add_argument("--reader", action="append", default=[],
                        help="opt in one approved Founder device ID to read host summaries")
+    serve.add_argument("--surface", action="append", default=[],
+                       help="enable explicit presence for deviceID:android|iphone|founder|home|module|server")
     serve.add_argument("--profile-reader", action="append", default=[],
                        help="allow this approved server device to inspect the profile")
     serve.add_argument("--offer", choices=OFFERS, action="append", default=[],
@@ -209,7 +244,8 @@ def main():
         with PairingBench((str(ip), args.port), args.directory, args.role,
                           args.certificate, args.private_key, readers=args.reader,
                           profile_readers=args.profile_reader, offers=args.offer,
-                          handoffs=args.handoff, actions=args.allow_action, memories=args.memory_route) as server:
+                          handoffs=args.handoff, actions=args.allow_action, memories=args.memory_route,
+                          surfaces=args.surface) as server:
             if args.role == "home":
                 print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
