@@ -138,6 +138,14 @@ class Client:
             raise ProtocolError("Unrecognized approval response")
         return reply == "approved"
 
+    def velvet_identity(self) -> str:
+        """Read only this enrollment's owner-assigned identifier. Never a credential."""
+        server = self._server()
+        parts = self._request("identity").split("|")
+        if len(parts) != 3 or parts[:2] != ["velvet-v1", server] or not _hex(parts[2]):
+            raise ProtocolError("Invalid identity response")
+        return parts[2]
+
     def profile(self) -> Tuple[str, ...]:
         server = self._server()
         parts = self._request("profile").split("|")

@@ -416,3 +416,80 @@ class BenchTests(unittest.TestCase):
         host.revoke(app.device_id)
         self.assertEqual(registry.refresh(app, include_profile=True).state, "denied")
         self.assertFalse(registry.records()[app.endpoint, app.device_id].offers)
+
+    def test_owner_identity_over_tls(self):
+        from velvet_communications.sdk import Refused
+        owner = self.start("home")
+        client = self.endpoint().enroll(owner.invite())
+        identity = "f"*32
+        self.assertRaises(PermissionError, owner.bind_identity, client.device_id, identity)
+        owner.approve_status(client.device_id)
+        self.assertRaises(Refused, client.velvet_identity)
+        self.assertRaises(ValueError, owner.bind_identity, client.device_id, "*")
+        owner.bind_identity(client.device_id, identity)
+        self.assertEqual(client.velvet_identity(), identity)
+        self.assertRaises(PermissionError, owner.bind_identity, client.device_id, "e"*32)
+        self.assertRaises(Refused, client.profile)
+        self.assertNotIn(identity, repr(owner.receipts()))
+        self.assertEqual(self.post("home/identity", client.device_id+"|"+client.token)[0], 400)
+        owner.revoke(client.device_id)
+        self.assertRaises(Refused, client.velvet_identity)
+
+    def test_identity_guards_both_ends_of_handoff(self):
+        import base64
+        from velvet_communications.sdk import Refused
+        owner = self.start("home")
+        endpoint = self.endpoint()
+        a, b, other, guest = [endpoint.enroll(owner.invite()) for _ in range(4)]
+        for app in (a, b, other, guest):
+            owner.approve_status(app.device_id)
+        for peer in (b, other, guest):
+            self.server.relay.routes.add((a.device_id, peer.device_id))
+
+        def send(peer, n):
+            box = base64.b64encode(bytes(n)).decode()
+            return a._request("send", peer.device_id+"|"+box)
+
+        self.assertEqual(send(b, 40), "queued")
+        owner.bind_identity(a.device_id, "a"*32)
+        owner.bind_identity(b.device_id, "a"*32)
+        owner.bind_identity(other.device_id, "b"*32)
+        self.assertRaises(Refused, b._request, "take", limit=2793)
+        self.assertTrue(guest.approved())
+        self.assertRaises(Refused, guest.velvet_identity)
+        self.assertRaises(Refused, send, guest, 41)
+        self.assertRaises(Refused, send, other, 42)
+        owner = self.start("home", handoffs=[a.device_id+":"+b.device_id])
+        from dataclasses import replace
+        a, b = [replace(app, endpoint=self.endpoint()) for app in (a, b)]
+        self.assertEqual(a.velvet_identity(), b.velvet_identity())
+        self.assertEqual(send(b, 43), "queued")
+        self.assertTrue(b._request("take", limit=2793).startswith(a.device_id+"|"))
+        self.assertRaises(Refused, b._request, "send",
+                          a.device_id+"|"+base64.b64encode(bytes(44)).decode())
+        self.assertEqual(send(b, 45), "queued")
+        owner.revoke(a.device_id)
+        self.assertRaises(Refused, b._request, "take", limit=2793)
+
+    def test_identity_policy_survives_last_revoke(self):
+        from velvet_communications.device_trust import DeviceTrust
+        owner = DeviceTrust(self.folder, "home")
+        keys = [owner.redeem(owner.invite()) for _ in range(3)]
+        for key in keys:
+            owner.approve_status(key.device_id)
+        owner.bind_identity(keys[0].device_id, "c"*32)
+        owner.revoke(keys[0].device_id)
+        reopened = DeviceTrust(self.folder, "home")
+        self.assertFalse(reopened.handoff_allowed(keys[1], keys[2].device_id, "send"))
+        founder = DeviceTrust(self.folder, "founder")
+        self.assertRaises(ValueError, founder.bind_identity, keys[1].device_id, "d"*32)
+
+    def test_identity_parser_rejects_wrong_server(self):
+        from velvet_communications.sdk import Client, ProtocolError
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        valid = "velvet-v1|" + owner.server_id() + "|" + "b"*32
+        for reply in (valid.upper(), valid+"|extra", valid[:-1], valid+"\n",
+                      valid.replace(owner.server_id(), "e"*32)):
+            with patch.object(Client, "_request", return_value=reply):
+                self.assertRaises(ProtocolError, app.velvet_identity)
