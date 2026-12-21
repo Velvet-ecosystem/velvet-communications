@@ -1,6 +1,7 @@
 """Explicit single-card sync. Keep one instance per unlocked enrollment."""
 import base64
 import json
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -10,6 +11,28 @@ from .sdk import Client, ProtocolError
 from .sdk_handoff import Exchange, Pickup, _context
 
 CATEGORIES = ("preference", "fact", "project")
+
+
+_CUES = {"preference": {"prefer", "preference", "preferences", "favourite", "favorite"},
+         "fact": {"fact", "facts"}, "project": {"project", "projects"}}
+_IGNORE = set("what when where which whose does have with from that this about tell please "
+              "your mine remember saved memory card should would could need know give show".split())
+_IGNORE.update(set.union(*_CUES.values()))
+
+
+def _words(value):
+    return set(re.findall("[a-z0-9]{4,}", value.lower()))
+
+
+def _select(question, cards):
+    words = _words(question)
+    cues = [kind for kind in CATEGORIES if words & _CUES[kind]]
+    if cues:
+        return cards.get(cues[0]) if len(cues) == 1 else None
+    scores = {kind: len((words - _IGNORE) & _words(card.value)) for kind, card in cards.items()}
+    best = max(scores.values(), default=0)
+    winners = [kind for kind, score in scores.items() if score == best]
+    return cards[winners[0]] if best >= 2 and len(winners) == 1 else None
 
 
 def _route(server, sender, recipient):
@@ -56,6 +79,23 @@ class MemorySync:
 
     def read(self, category):
         return self._cards.get(category)
+
+    def ask_matching(self, question, *, categories=(), owner_active, confirm, local_answer):
+        """Match one card for this question. No match never invokes a model."""
+        if owner_active() is not True:
+            raise PermissionError("Owner session required")
+        allowed = frozenset(categories)
+        if not allowed.issubset(CATEGORIES):
+            raise ValueError("Unknown category")
+        Exchange(question, "check")
+        if len(question.encode("utf-16-le")) > 480:
+            raise ValueError("Question too long")
+        cards = {kind: self._cards[kind] for kind in allowed if kind in self._cards}
+        selected = _select(question, cards)
+        if selected is None:
+            return None
+        return self.ask_once(selected, question, owner_active=owner_active,
+                             confirm=confirm, local_answer=local_answer)
 
     def ask_once(self, card, question, *, owner_active, confirm, local_answer):
         """One foreground worker. The host supplies trusted session and local model callbacks."""
