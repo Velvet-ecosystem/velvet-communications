@@ -1,6 +1,7 @@
 """C8 fixed actions for the serial C6 bench. No dynamic dispatch or shell."""
 import re
 import secrets
+import sqlite3
 import time
 
 from .device_trust import Credential
@@ -10,11 +11,37 @@ class ServerActions:
     def __init__(self, role, grants, clock=time.monotonic):
         self.grants = set()
         for grant in grants:
-            if role != "home" or not re.fullmatch("[0-9a-f]{32}:(check|retract)", grant):
+            if role != "home" or not re.fullmatch("[0-9a-f]{32}:(check|retract|audit)", grant):
                 raise ValueError("expected server device ID and explicit action")
             self.grants.add(tuple(grant.split(":")))
         self.clock = clock
         self.pending = {}
+        self.queue = {}
+
+    def tick(self, registry):
+        if not self.queue:
+            return
+        device = next(iter(self.queue))
+        ticket = self.queue.pop(device)
+        if (device, "audit") in self.grants:
+            try:
+                registry.run_audit(device, ticket)
+            except sqlite3.Error:
+                # Never retry an uncertain execution. The next read reports interruption.
+                return
+
+    def _status(self, db, device):
+        row = db.execute("SELECT ticket,state FROM audit_jobs WHERE device=?", (device,)).fetchone()
+        if not row:
+            return None
+        ticket, state = row
+        if state in ("queued", "running") and self.queue.get(device) != ticket:
+            state = "interrupted"
+        return ticket, state
+
+    @staticmethod
+    def _reply(ticket, state):
+        return 200, f"audit|{ticket}|{state}".encode("ascii")
 
     def expire(self):
         now = self.clock()
@@ -23,7 +50,8 @@ class ServerActions:
                 del self.pending[device]
 
     def handle(self, registry, relay, route, raw):
-        if route not in ("review-check", "review-retract", "run-check", "run-retract"):
+        if route not in ("review-check", "review-retract", "run-check", "run-retract",
+                         "review-audit", "run-audit", "latest-audit"):
             return 400, b""
         stage, action = route.split("-")
         pattern = rb"[0-9a-f]{32}[|][0-9a-f]{64}"
@@ -38,6 +66,14 @@ class ServerActions:
         relay.expire()
         try:
             with registry.action_session(Credential(device, token), action) as (db, record):
+                if action == "audit":
+                    last = self._status(db, device)
+                    if stage == "latest":
+                        return self._reply(*last) if last else (200, b"none")
+                    if last and stage == "run" and last[0] == ticket[0]:
+                        return self._reply(*last)
+                    if last and last[1] in ("queued", "running"):
+                        return 409, b""
                 if stage == "review":
                     self.pending.pop(device, None)
                     peer, item_id = "-", None
@@ -64,6 +100,12 @@ class ServerActions:
                 if self.clock() >= deadline:
                     record("expired")
                     return 409, b""
+                if action == "audit":
+                    db.execute("INSERT OR REPLACE INTO audit_jobs VALUES (?,?,'queued')",
+                               (device, ticket[0]))
+                    record("queued")
+                    self.queue[device] = ticket[0]
+                    return self._reply(ticket[0], "queued")
                 if action == "check":
                     # Limit CPU work on large registries. Never return SQLite diagnostics.
                     end = self.clock() + 2

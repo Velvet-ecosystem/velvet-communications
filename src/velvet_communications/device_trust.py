@@ -50,6 +50,34 @@ class DeviceTrust:
             db.execute("CREATE TABLE IF NOT EXISTS identity_policy "
                        "(slot INTEGER PRIMARY KEY CHECK(slot=1))")
 
+            db.execute("CREATE TABLE IF NOT EXISTS audit_jobs "
+                       "(device TEXT PRIMARY KEY, ticket TEXT NOT NULL, state TEXT NOT NULL)")
+
+    def run_audit(self, device, ticket):
+        """Run one already-committed request on the serial bench. No input SQL."""
+        with self._transaction() as db:
+            if not db.execute("SELECT 1 FROM devices WHERE id=? AND state='active'", (device,)).fetchone():
+                return
+            claimed = db.execute("UPDATE audit_jobs SET state='running' "
+                                 "WHERE device=? AND ticket=? AND state='queued'", (device, ticket))
+            if claimed.rowcount != 1:
+                return
+            self._record(db, "action-audit-running", device)
+        with self._transaction() as db:
+            if not db.execute("SELECT 1 FROM audit_jobs WHERE device=? AND ticket=? AND state='running'",
+                              (device, ticket)).fetchone():
+                return
+            deadline = time.monotonic() + 2
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            try:
+                result = "ok" if db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",) else "issue"
+            except sqlite3.Error:
+                result = "failed"
+            finally:
+                db.set_progress_handler(None, 0)
+            db.execute("UPDATE audit_jobs SET state=? WHERE device=? AND ticket=?", (result, device, ticket))
+            self._record(db, "action-audit-" + result, device)
+
     def bind_identity(self, device, identity):
         """Owner console only. Revoke and enroll afresh to change membership."""
         if self._host != "home" or not all(type(v) is str and re.fullmatch(
@@ -152,6 +180,7 @@ class DeviceTrust:
             result = db.execute("DELETE FROM devices WHERE id=?", (device_id,))
             if result.rowcount != 1:
                 raise PermissionError("unknown device")
+            db.execute("DELETE FROM audit_jobs WHERE device=?", (device_id,))
             db.execute("DELETE FROM velvet_bindings WHERE device=?", (device_id,))
             self._record(db, "revoked", device_id)
 
@@ -201,7 +230,7 @@ class DeviceTrust:
     @contextmanager
     def action_session(self, key, action):
         """Serialize the active-device check and fixed action against local revocation."""
-        if action not in ("check", "retract"):
+        if action not in ("check", "retract", "audit"):
             raise PermissionError("unsupported operation")
         with self._transaction() as db:
             row = db.execute("SELECT digest FROM devices WHERE id=? AND state='active'",

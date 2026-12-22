@@ -112,6 +112,21 @@ class Review:
 
 
 @dataclass(frozen=True)
+class AuditResult:
+    job_id: str
+    state: str
+
+    @classmethod
+    def parse(cls, raw, expected=None):
+        parts = raw.split("|")
+        if (len(parts) != 3 or parts[0] != "audit" or not _hex(parts[1]) or
+                (expected is not None and parts[1] != expected) or
+                parts[2] not in ("queued", "running", "ok", "issue", "failed", "interrupted")):
+            raise ProtocolError("Invalid audit result")
+        return cls(parts[1], parts[2])
+
+
+@dataclass(frozen=True)
 class Client:
     endpoint: Endpoint
     device_id: str
@@ -199,6 +214,23 @@ class Client:
         if result not in expected:
             raise ProtocolError("Unconfirmed action result")
         return result
+
+    def submit_audit(self, confirm):
+        """Confirm(server ID, job ID) must return True. Retain the ID before sending."""
+        server = self._server()
+        fields = self._request("review-audit").split("|")
+        if len(fields) != 3 or fields[0] != "audit" or not _hex(fields[1]) or fields[2] != "-":
+            raise ProtocolError("Invalid audit review")
+        if confirm(server, fields[1]) is not True:
+            return None
+        return AuditResult.parse(self._request("run-audit", fields[1]), fields[1])
+
+    def latest_audit(self, expected=None):
+        self._server()
+        raw = self._request("latest-audit")
+        if raw == "none" and expected is None:
+            return None
+        return AuditResult.parse(raw, expected)
 
     def check_database(self, confirm: Callable[[Review], bool]) -> Optional[str]:
         return self._action("check", confirm)
