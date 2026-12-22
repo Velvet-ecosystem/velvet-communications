@@ -48,9 +48,10 @@ class _Handler(BaseHTTPRequestHandler):
         operation = None
         if scoped and server.actions.grants:
             name = self.path[len(prefix):]
-            if name in ("review-check", "review-retract", "run-check", "run-retract"):
+            if name in ("review-check", "review-retract", "run-check", "run-retract",
+                        "review-audit", "run-audit", "latest-audit"):
                 operation = name
-                size = 97 if name.startswith("review-") else 130
+                size = 130 if name.startswith("run-") else 97
         transfer = None
         memory = scoped and self.path in (prefix + "memory-send", prefix + "memory-take")
         relay = server.memory if memory else server.relay
@@ -175,12 +176,14 @@ class PairingBench(HTTPServer):
     def service_actions(self):
         self.expire_surfaces()
         self.actions.expire()
+        self.actions.tick(self.registry)
         self.relay.expire()
         self.memory.expire()
 
     def server_close(self):
         self.seen.clear()
         self.actions.pending.clear()
+        self.actions.queue.clear()
         self.relay.pending.clear()
         self.memory.pending.clear()
         super().server_close()
@@ -230,7 +233,7 @@ def main():
     serve.add_argument("--handoff", action="append", default=[],
                        help="allow one direction between approved IDs, sender:recipient")
     serve.add_argument("--allow-action", action="append", default=[],
-                       help="explicit device ID followed by :check or :retract")
+                       help="explicit device ID followed by :check, :retract or :audit")
     serve.add_argument("--announce", action="store_true",
                        help="advertise a temporary role and code on the selected LAN")
     args = parser.parse_args()

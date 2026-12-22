@@ -620,3 +620,103 @@ class BenchTests(unittest.TestCase):
         owner.revoke(app.device_id)
         self.assertEqual(registry.review(plan, app).state, "unavailable")
         self.assertFalse(self.server.seen)
+
+    def test_tracked_audit_loss_duplicate_and_restart(self):
+        from dataclasses import replace
+        from velvet_communications.sdk import Refused, ProtocolError
+        owner = self.start("home", offers=["jobs"])
+        app = self.endpoint().enroll(owner.invite())
+        other = self.endpoint().enroll(owner.invite())
+        for client in (app, other):
+            owner.approve_status(client.device_id)
+        self.assertRaises(Refused, app.latest_audit)
+        grants = [client.device_id + ":audit" for client in (app, other)]
+        owner = self.start("home", actions=grants)
+        app, other = [replace(client, endpoint=self.endpoint()) for client in (app, other)]
+        self.assertIsNone(app.submit_audit(lambda *_: False))
+        self.assertIsNone(app.latest_audit())
+        self.assertRaises(Refused, app.check_database, lambda _: True)
+        reviewed = []
+        def approve(server, job):
+            self.assertEqual(server, owner.server_id())
+            reviewed.append(job)
+            return True
+        from velvet_communications.sdk import Endpoint, LinkLost
+        post = Endpoint._post
+        def lose_response(endpoint, action, *args):
+            result = post(endpoint, action, *args)
+            if action == "run-audit":
+                raise LinkLost("simulated lost acknowledgment")
+            return result
+        with patch.object(Endpoint, "_post", lose_response):
+            self.assertRaises(LinkLost, app.submit_audit, approve)
+        job = reviewed[0]
+        self.assertEqual(app.latest_audit(job).state, "ok")
+        self.assertIsNone(other.latest_audit())
+        self.assertRaises(Refused, other._request, "run-audit", job)
+        self.assertRaises(ProtocolError, app.latest_audit, "0"*32)
+        self.assertEqual(app._request("run-audit", job), "audit|"+job+"|ok")
+        owner = self.start("home", actions=grants)
+        app = replace(app, endpoint=self.endpoint())
+        self.assertEqual(app._request("run-audit", job), "audit|"+job+"|ok")
+        self.assertEqual(sum(event == "action-audit-running" for _,event,_ in owner.receipts()), 1)
+        self.assertNotIn(job, repr(owner.receipts()))
+        owner.revoke(app.device_id)
+        self.assertRaises(Refused, app.latest_audit)
+
+    def test_audit_queue_interruption_and_revocation(self):
+        from velvet_communications.server_actions import ServerActions
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        raw = (app.device_id+"|"+app.token).encode()
+        grants = [app.device_id+":audit"]
+        actions = ServerActions("home", grants)
+        def call(name, body=raw):
+            return actions.handle(owner, self.server.relay, name+"-audit", body)
+        def enqueue():
+            ticket = call("review")[1].split(b"|")[1]
+            body = raw+b"|"+ticket
+            self.assertEqual(call("run", body), (200, b"audit|"+ticket+b"|queued"))
+            self.assertEqual(call("run", body), call("latest"))
+            self.assertEqual(call("review")[0], 409)
+            return body
+        body = enqueue()
+        actions = ServerActions("home", grants)
+        self.assertTrue(call("latest")[1].endswith(b"|interrupted"))
+        self.assertEqual(call("run", body), call("latest"))
+        self.assertFalse(actions.queue)
+        enqueue()
+        owner.revoke(app.device_id)
+        actions.tick(owner)
+        self.assertEqual(call("latest")[0], 403)
+        self.assertNotIn("action-audit-running", repr(owner.receipts()))
+
+    def test_audit_ticket_expiry(self):
+        from velvet_communications.sdk import Refused, AuditResult, ProtocolError
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        self.server.actions.grants.add((app.device_id, "audit"))
+        self.server.actions.clock = lambda: 1
+        ticket = app._request("review-audit").split("|")[1]
+        self.server.actions.clock = lambda: 31
+        self.assertRaises(Refused, app._request, "run-audit", ticket)
+        for raw in ("audit|bad|ok", "audit|"+ticket+"|done", "audit|"+ticket+"|ok|extra"):
+            self.assertRaises(ProtocolError, AuditResult.parse, raw)
+
+    def test_audit_new_job_requires_new_confirmation(self):
+        from velvet_communications.sdk import Refused, ProtocolError
+        owner = self.start("home")
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        self.server.actions.grants.add((app.device_id, "audit"))
+        first = app.submit_audit(lambda *_: True)
+        self.assertEqual(first.state, "queued")
+        self.assertEqual(app.latest_audit(first.job_id).state, "ok")
+        second = app.submit_audit(lambda *_: True)
+        self.assertNotEqual(first.job_id, second.job_id)
+        self.assertRaises(ProtocolError, app.latest_audit, first.job_id)
+        self.assertRaises(Refused, app._request, "run-audit", first.job_id)
+        self.assertEqual(app.latest_audit(second.job_id).state, "ok")
+        self.assertEqual(sum(event == "action-audit-running" for _,event,_ in owner.receipts()), 2)
