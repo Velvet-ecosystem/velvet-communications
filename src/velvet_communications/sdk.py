@@ -59,7 +59,7 @@ class Endpoint:
             context.load_default_certs()
         else:
             context.load_verify_locations(cafile=self.cafile)
-        conn = http.client.HTTPSConnection(self.address, self.port, timeout=5, context=context)
+        conn = http.client.HTTPSConnection(self.address, self.port, timeout=25 if operation == "infer" else 5, context=context)
         conn.auto_open = 0
         try:
             conn.connect()
@@ -214,6 +214,25 @@ class Client:
         if result not in expected:
             raise ProtocolError("Unconfirmed action result")
         return result
+
+    def ask_server(self, question, *, confirm):
+        """Explicit single question. No conversation state, retries or fallback."""
+        from .inference import encode_text, decode_text
+        server = self._server()
+        encoded = encode_text(question)
+        if confirm(server, question) is not True:
+            return None
+        fields = self._request("prepare-inference").split("|")
+        if len(fields) != 3 or fields[:2] != ["infer-v1", server] or not _hex(fields[2]):
+            raise ProtocolError("Invalid inference review")
+        ticket = fields[2]
+        result = self._request("infer", ticket + "|" + encoded, limit=5507).split("|")
+        if len(result) != 3 or result[:2] != ["answer-v1", ticket]:
+            raise ProtocolError("Unconfirmed answer")
+        try:
+            return decode_text(result[2], answer=True)
+        except ValueError:
+            raise ProtocolError("Invalid answer") from None
 
     def submit_audit(self, confirm):
         """Confirm(server ID, job ID) must return True. Retain the ID before sending."""

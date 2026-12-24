@@ -720,3 +720,97 @@ class BenchTests(unittest.TestCase):
         self.assertRaises(Refused, app._request, "run-audit", first.job_id)
         self.assertEqual(app.latest_audit(second.job_id).state, "ok")
         self.assertEqual(sum(event == "action-audit-running" for _,event,_ in owner.receipts()), 2)
+
+    def inference_fixture(self, model, **options):
+        from dataclasses import replace
+        owner = self.start("home")
+        a, b = [self.endpoint().enroll(owner.invite()) for _ in range(2)]
+        for app in (a, b):
+            owner.approve_status(app.device_id)
+            owner.bind_identity(app.device_id, "a"*32)
+        owner = self.start("home", offers=["inference"], inference_devices=[a.device_id],
+                           model=model, **options)
+        return owner, replace(a, endpoint=self.endpoint()), replace(b, endpoint=self.endpoint())
+
+    def test_inference_https_loopback(self):
+        import json
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        from velvet_communications.inference import loopback_model
+        from velvet_communications.sdk import Refused
+        captured = []
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                captured.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                reply = json.dumps({"choices": [{"message": {"role": "assistant",
+                                    "content": "Synthetic reply 🌙\nSecond line"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+        http = HTTPServer(("127.0.0.1", 0), Model)
+        worker = threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(http.shutdown)
+        owner, app, other = self.inference_fixture(loopback_model("bench-model", http.server_port))
+        question = "Synthetic question 🌙 | x"
+        self.assertIsNone(app.ask_server(question, confirm=lambda *_: 1))
+        self.assertFalse(self.server.inference.pending)
+        self.assertRaises(Refused, other.ask_server, question, confirm=lambda *_: True)
+        self.assertFalse(captured)
+        answer = app.ask_server(question, confirm=lambda server, q: server == owner.server_id() and q == question)
+        self.assertEqual(answer, "Synthetic reply 🌙\nSecond line")
+        self.assertEqual(len(captured), 1)
+        path, payload = captured[0]
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertEqual(len(payload["messages"]), 2)
+        self.assertEqual(payload["messages"][1], {"role": "user", "content": question})
+        self.assertNotIn(app.token, repr(payload))
+        self.assertNotIn(app.device_id, repr(payload))
+        for value in (question, answer):
+            self.assertNotIn(value.encode(), (self.folder/"home.sqlite3").read_bytes())
+
+    def test_inference_expiry_and_replay(self):
+        from velvet_communications.sdk import Refused
+        from velvet_communications.inference import encode_text
+        now, calls = [0], []
+        owner, app, other = self.inference_fixture(lambda q: calls.append(q) or "answer", clock=lambda: now[0])
+        def prepare():
+            return app._request("prepare-inference").split("|")[2]+"|"+encode_text("Hello")
+        body = prepare()
+        now[0] = 30
+        self.assertRaises(Refused, app._request, "infer", body)
+        body = prepare()
+        self.assertRaises(Refused, other._request, "infer", body)
+        app._request("infer", body)
+        self.assertRaises(Refused, app._request, "infer", body)
+        self.assertEqual(calls, ["Hello"])
+        owner.revoke(app.device_id)
+        self.assertRaises(Refused, app._request, "prepare-inference")
+
+    def test_inference_refuses_invalid_data_and_revocation(self):
+        from velvet_communications.sdk import Refused
+        owner, app, _ = self.inference_fixture(lambda _: "x"*4097)
+        for q in ("", "a\nb", "x"*241, "🌙"*121, "<|system|>"):
+            self.assertRaises(ValueError, app.ask_server, q, confirm=lambda *_: True)
+        self.assertRaises(Refused, app.ask_server, "Test", confirm=lambda *_: True)
+        def revoke(q):
+            owner.revoke(app.device_id)
+            return "Do not release"
+        self.server.inference.model = revoke
+        self.assertRaises(Refused, app.ask_server, "Test", confirm=lambda *_: True)
+
+    def test_inference_requires_explicit_configuration(self):
+        from velvet_communications.sdk import Refused
+        for role, devices, offers in (("founder", ["a"*32], ["inference"]),
+                                      ("home", ["*"], ["inference"]), ("home", ["a"*32], [])):
+            self.assertRaises(ValueError, self.start, role, offers=offers, inference_devices=devices, model=str)
+        owner = self.start("home", offers=["inference"])
+        app = self.endpoint().enroll(owner.invite())
+        owner.approve_status(app.device_id)
+        self.assertRaises(Refused, app._request, "prepare-inference")
+        self.server.inference.allowed = frozenset([app.device_id])
+        self.assertRaises(Refused, app._request, "prepare-inference")
