@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .founder_snapshot import snapshot
 from .handoff import Handoff
+from .inference import Inference, loopback_model
 from .server_actions import ServerActions
 from .device_trust import Credential, DeviceTrust, STATUS
 
@@ -45,6 +46,15 @@ class _Handler(BaseHTTPRequestHandler):
         checkin = scoped and self.path == prefix + "check-in" and bool(server.surfaces)
         if checkin or identity or (reading and server.readers) or (profile and server.profile_readers):
             size = 97
+        inference = None
+        if scoped and server.inference.allowed:
+            if self.path == prefix + "prepare-inference":
+                inference, size = "prepare-inference", 97
+            elif self.path == prefix + "infer":
+                length = self.headers.get("Content-Length", "")
+                if not re.fullmatch("[0-9]{3,4}", length) or not 135 <= int(length) <= 1411:
+                    return self._reply(400)
+                inference, size = "infer", int(length)
         operation = None
         if scoped and server.actions.grants:
             name = self.path[len(prefix):]
@@ -72,6 +82,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self._reply(400)
+        if inference:
+            return self._reply(*server.inference.handle(server, inference, raw))
         if operation:
             return self._reply(*server.actions.handle(server.registry, server.relay, operation, raw))
         if transfer:
@@ -129,7 +141,7 @@ class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
                  profile_readers=(), offers=(), handoffs=(), actions=(), memories=(),
-                 surfaces=(), clock=time.monotonic):
+                 surfaces=(), clock=time.monotonic, inference_devices=(), model=None):
         self.clock = clock
         self.surfaces = {}
         self.seen = {}
@@ -147,6 +159,7 @@ class PairingBench(HTTPServer):
             raise ValueError("handoff requires a server registry")
         self.profile_readers = frozenset(profile_readers)
         offers = frozenset(offers)
+        self.inference = Inference(role, offers, inference_devices, model, clock)
         if (not offers.issubset(OFFERS) or ((offers or self.profile_readers) and role != "home")
                 or any(not re.fullmatch("[0-9a-f]{32}", item) for item in self.profile_readers)):
             raise ValueError("invalid server profile configuration")
@@ -175,6 +188,7 @@ class PairingBench(HTTPServer):
 
     def service_actions(self):
         self.expire_surfaces()
+        self.inference.expire()
         self.actions.expire()
         self.actions.tick(self.registry)
         self.relay.expire()
@@ -182,6 +196,7 @@ class PairingBench(HTTPServer):
 
     def server_close(self):
         self.seen.clear()
+        self.inference.pending.clear()
         self.actions.pending.clear()
         self.actions.queue.clear()
         self.relay.pending.clear()
@@ -234,6 +249,9 @@ def main():
                        help="allow one direction between approved IDs, sender:recipient")
     serve.add_argument("--allow-action", action="append", default=[],
                        help="explicit device ID followed by :check, :retract or :audit")
+    serve.add_argument("--inference-device", action="append", default=[], help="bound device ID allowed to ask one question")
+    serve.add_argument("--local-model", help="owner-managed chat model ID")
+    serve.add_argument("--model-port", type=int, default=8080, help="loopback chat service port")
     serve.add_argument("--announce", action="store_true",
                        help="advertise a temporary role and code on the selected LAN")
     args = parser.parse_args()
@@ -248,7 +266,8 @@ def main():
                           args.certificate, args.private_key, readers=args.reader,
                           profile_readers=args.profile_reader, offers=args.offer,
                           handoffs=args.handoff, actions=args.allow_action, memories=args.memory_route,
-                          surfaces=args.surface) as server:
+                          surfaces=args.surface, inference_devices=args.inference_device,
+                          model=loopback_model(args.local_model, args.model_port) if args.local_model else None) as server:
             if args.role == "home":
                 print("Server ID", server.server_id)
             pem = args.certificate.read_text().split("-----END CERTIFICATE-----")[0]
