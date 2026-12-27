@@ -43,6 +43,75 @@ class BenchTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def practice_host(self, **kwargs):
+        from velvet_communications.device_trust import DeviceTrust
+        from velvet_communications.temperance import PracticeSlot
+        registry = DeviceTrust(self.folder, "founder")
+        key = registry.redeem(registry.invite())
+        registry.approve_status(key.device_id)
+        slot = PracticeSlot(key.device_id, **kwargs)
+        self.start("founder", practice=slot)
+        return slot, key.device_id + "|" + key.token
+
+    def test_practice_success(self):
+        slot, auth = self.practice_host()
+        self.assertEqual(self.post("founder/status", auth)[0], 400)
+        for result in ("declined", "unavailable", "dialer_preview"):
+            self.assertTrue(slot.start())
+            self.assertFalse(slot.start())
+            status, frame = self.post("founder/practice-take", auth)
+            self.assertEqual(status, 200)
+            self.assertRegex(frame, r"^preview_only\|[0-9a-f]{32}$")
+            self.assertEqual(self.post("founder/practice-take", auth)[0], 409)
+            reply = auth + "|" + frame.split("|")[1] + "|" + result
+            self.assertEqual(self.post("founder/practice-reply", reply), (200, "recorded"))
+            self.assertEqual(self.post("founder/practice-reply", reply)[0], 409)
+            self.assertEqual(slot.poll(), result)
+
+    def test_practice_denials(self):
+        slot, auth = self.practice_host()
+        registry = self.server.registry
+        other = registry.redeem(registry.invite())
+        registry.approve_status(other.device_id)
+        slot.start()
+        for wrong in (other.device_id + "|" + other.token, auth[:33] + "0"*64):
+            self.assertEqual(self.post("founder/practice-take", wrong)[0], 403)
+        frame = self.post("founder/practice-take", auth)[1]
+        reply = auth + "|" + frame.split("|")[1] + "|declined"
+        self.assertEqual(self.post("founder/practice-reply", reply[:-8]+"accepted")[0], 400)
+        self.assertEqual(self.post("founder/practice-reply", other.device_id+"|"+other.token+reply[97:])[0], 403)
+        registry.revoke(slot.device)
+        self.assertEqual(self.post("founder/practice-reply", reply)[0], 403)
+        slot.check_access(registry)
+        self.assertEqual(slot.poll(), "revoked")
+
+    def test_practice_expiry_and_cancellation(self):
+        now = [0]
+        slot, auth = self.practice_host(clock=lambda: now[0])
+        slot.start()
+        now[0] = 10
+        self.assertEqual(self.post("founder/practice-take", auth)[0], 409)
+        self.assertEqual(slot.poll(), "timeout")
+        slot.start()
+        old = self.post("founder/practice-take", auth)[1]
+        slot.cancel()
+        self.assertEqual(slot.poll(), "cancelled")
+        slot.start()
+        new = self.post("founder/practice-take", auth)[1]
+        for frame in (old, new):
+            if frame == new:
+                now[0] += 10
+            reply = auth + "|" + frame.split("|")[1] + "|declined"
+            self.assertEqual(self.post("founder/practice-reply", reply)[0], 409)
+        self.assertEqual(slot.poll(), "unconfirmed")
+
+    def test_practice_opt_in(self):
+        from velvet_communications.temperance import PracticeSlot
+        self.start("founder")
+        self.assertEqual(self.post("founder/practice-take", "0"*97)[0], 400)
+        with self.assertRaises(ValueError):
+            self.start("home", practice=PracticeSlot("a"*32))
+
     def test_both_hosts(self):
         for role in ("founder", "home"):
             registry = self.start(role)

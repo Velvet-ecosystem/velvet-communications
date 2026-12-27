@@ -41,6 +41,16 @@ class _Handler(BaseHTTPRequestHandler):
             prefix = server.server_prefix
         profile = scoped and self.path == prefix + "profile"
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
+        if server.practice is not None:
+            if self.path == prefix + "practice-take":
+                size = 97
+            elif self.path == prefix + "practice-reply":
+                length = self.headers.get("Content-Length", "")
+                if length not in ("139", "142", "145"):
+                    return self._reply(400)
+                size = int(length)
+            else:
+                return self._reply(400)
         reading = self.path == prefix + "snapshot"
         identity = scoped and self.path == prefix + "identity"
         checkin = scoped and self.path == prefix + "check-in" and bool(server.surfaces)
@@ -82,6 +92,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self._reply(400)
+        if server.practice is not None:
+            return self._reply(*server.practice.handle(server.registry, self.path[len(prefix):], raw))
         if inference:
             return self._reply(*server.inference.handle(server, inference, raw))
         if operation:
@@ -141,7 +153,11 @@ class PairingBench(HTTPServer):
     """Serial, time-limited LAN bench. Never attach a public listener."""
     def __init__(self, address, directory, role, cert, key, *, readers=(),
                  profile_readers=(), offers=(), handoffs=(), actions=(), memories=(),
-                 surfaces=(), clock=time.monotonic, inference_devices=(), model=None):
+                 surfaces=(), clock=time.monotonic, inference_devices=(), model=None,
+                 practice=None):
+        if practice is not None and role != "founder":
+            raise ValueError("practice requires Founder")
+        self.practice = practice
         self.clock = clock
         self.surfaces = {}
         self.seen = {}
@@ -187,6 +203,8 @@ class PairingBench(HTTPServer):
                 del self.seen[device]
 
     def service_actions(self):
+        if self.practice is not None:
+            self.practice.check_access(self.registry)
         self.expire_surfaces()
         self.inference.expire()
         self.actions.expire()
@@ -195,6 +213,8 @@ class PairingBench(HTTPServer):
         self.memory.expire()
 
     def server_close(self):
+        if self.practice is not None:
+            self.practice.cancel()
         self.seen.clear()
         self.inference.pending.clear()
         self.actions.pending.clear()
