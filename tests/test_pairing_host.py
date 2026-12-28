@@ -112,6 +112,66 @@ class BenchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.start("home", practice=PracticeSlot("a"*32))
 
+    def draft_host(self, clock=None):
+        from velvet_communications.device_trust import DeviceTrust
+        from velvet_communications.contact_offer import ContactOffer
+        registry = DeviceTrust(self.folder, "founder")
+        key = registry.redeem(registry.invite())
+        registry.approve_status(key.device_id)
+        slot = ContactOffer(key.device_id, **({"clock": clock} if clock else {}))
+        self.start("founder", drafts=slot)
+        return slot, key.device_id + "|" + key.token
+
+    def test_draft_one_use(self):
+        slot, auth = self.draft_host()
+        self.assertEqual(self.post("founder/status", auth)[0], 400)
+        self.assertEqual(self.post("founder/draft-take", auth)[0], 409)
+        body = "The driver needs help. Please call me now.\nGPS at review: 43.00000° N   79.00000° W"
+        self.assertTrue(slot.offer("friend", "Test", body, lambda: True))
+        self.assertFalse(slot.offer("friend", "Test", body, lambda: True))
+        result, frame = self.post("founder/draft-take", auth)
+        self.assertEqual(result, 200)
+        self.assertEqual(frame.split("|")[2:], ["friend", "Test", body.replace("°", "~")])
+        self.assertIsNone(slot.payload)
+        self.assertEqual(self.post("founder/draft-take", auth)[0], 409)
+        self.assertEqual(self.post("founder/draft-release", auth+"|"+"0"*32)[0], 409)
+        release = auth + "|" + frame.split("|")[1]
+        self.assertEqual(self.post("founder/draft-release", release), (200, "released"))
+        self.assertEqual(self.post("founder/draft-release", release)[0], 409)
+        self.assertEqual(slot.poll(), "released")
+
+    def test_draft_revocation(self):
+        slot, auth = self.draft_host()
+        registry = self.server.registry
+        other = registry.redeem(registry.invite())
+        registry.approve_status(other.device_id)
+        slot.offer("contact", "Test", "Test.", lambda: True)
+        for wrong in (other.device_id + "|" + other.token, auth[:33] + "0"*64):
+            self.assertEqual(self.post("founder/draft-take", wrong)[0], 403)
+        code, frame = self.post("founder/draft-take", auth)
+        self.assertEqual(code, 200)
+        registry.revoke(slot.device)
+        self.assertEqual(self.post("founder/draft-release", auth+"|"+frame.split("|")[1])[0], 403)
+
+    def test_draft_limits(self):
+        now = [0]
+        slot, auth = self.draft_host(lambda: now[0])
+        allowed = [True]
+        for outcome in ("cancel", "remove", "expire"):
+            allowed[0] = True
+            slot.offer("contact", "Test", "Test.", lambda: allowed[0])
+            ticket = self.post("founder/draft-take", auth)[1].split("|")[1]
+            if outcome == "cancel":
+                slot.cancel()
+            elif outcome == "remove":
+                allowed[0] = False
+            else:
+                now[0] += 30
+            self.assertIn(self.post("founder/draft-release", auth+"|"+ticket)[0], (403, 409))
+            self.assertIsNone(slot.ticket)
+        with self.assertRaises(ValueError):
+            slot.offer("contact", "Test", "tel:123", lambda: True)
+
     def test_both_hosts(self):
         for role in ("founder", "home"):
             registry = self.start(role)

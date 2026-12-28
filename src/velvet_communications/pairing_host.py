@@ -41,6 +41,10 @@ class _Handler(BaseHTTPRequestHandler):
             prefix = server.server_prefix
         profile = scoped and self.path == prefix + "profile"
         size = {prefix + "redeem": 64, prefix + "status": 97}.get(self.path)
+        if server.drafts is not None:
+            size = {prefix + "draft-take": 97, prefix + "draft-release": 130}.get(self.path)
+            if size is None:
+                return self._reply(400)
         if server.practice is not None:
             if self.path == prefix + "practice-take":
                 size = 97
@@ -92,6 +96,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(size)
         if len(raw) != size:
             return self._reply(400)
+        if server.drafts is not None:
+            return self._reply(*server.drafts.handle(server.registry, self.path[len(prefix):], raw))
         if server.practice is not None:
             return self._reply(*server.practice.handle(server.registry, self.path[len(prefix):], raw))
         if inference:
@@ -154,7 +160,10 @@ class PairingBench(HTTPServer):
     def __init__(self, address, directory, role, cert, key, *, readers=(),
                  profile_readers=(), offers=(), handoffs=(), actions=(), memories=(),
                  surfaces=(), clock=time.monotonic, inference_devices=(), model=None,
-                 practice=None):
+                 practice=None, drafts=None):
+        if drafts is not None and (role != "founder" or practice is not None):
+            raise ValueError("use a dedicated Founder draft listener")
+        self.drafts = drafts
         if practice is not None and role != "founder":
             raise ValueError("practice requires Founder")
         self.practice = practice
@@ -203,6 +212,8 @@ class PairingBench(HTTPServer):
                 del self.seen[device]
 
     def service_actions(self):
+        if self.drafts is not None:
+            self.drafts.poll()
         if self.practice is not None:
             self.practice.check_access(self.registry)
         self.expire_surfaces()
@@ -213,6 +224,8 @@ class PairingBench(HTTPServer):
         self.memory.expire()
 
     def server_close(self):
+        if self.drafts is not None:
+            self.drafts.cancel()
         if self.practice is not None:
             self.practice.cancel()
         self.seen.clear()
